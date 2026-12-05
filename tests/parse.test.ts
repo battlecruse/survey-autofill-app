@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { parseHwpxXml, parseSurveyText, questionCount } from "../src/lib/parse.ts";
+import type { Item, Survey } from "../src/lib/types.ts";
+
+const root = path.resolve(import.meta.dirname, "..");
+const extracted = path.join(root, "fixtures/extracted");
+const expectedDir = path.join(root, "fixtures/expected");
+
+const ranges: Record<string, [number, number]> = {
+  교육계획수립설문_교사용: [8, 20],
+  "2024학교교육과정설문_학부모용": [14, 28],
+  학교급식설문_학생용: [11, 15],
+  방과후학교설문_학부모용: [8, 22],
+  환경교육만족도설문_신청자_피교육자용: [20, 50],
+  장애인일자리종합평가설문_배치기관담당자용: [6, 20],
+  스스로해보는한해평가설문_학생용: [30, 50],
+  장애인일자리종합평가설문_수행기관담당자용: [8, 48],
+  학생생활실태조사설문: [6, 16],
+  대학생학교만족도조사설문: [15, 40],
+  방과후활동설문_학부모용_KEDI: [12, 40],
+  독서생활실태설문_학생용_교사용: [18, 40],
+  학교폭력실태설문_학생용: [8, 20],
+  학교생활만족도설문_학생_담임_교과교사용: [50, 90],
+  장애인일자리종합평가설문_참여자용: [10, 28],
+};
+
+function itemsOf(survey: Survey): Item[] {
+  return survey.sections.flatMap((s) => s.items);
+}
+
+function norm(s: string): string {
+  return s.replace(/\s+/g, "").replace(/[()（）[\]「」]/g, "");
+}
+
+function similar(a: string, b: string): boolean {
+  const x = norm(a);
+  const y = norm(b);
+  if (!x || !y) return false;
+  if (x.includes(y.slice(0, 12)) || y.includes(x.slice(0, 12))) return true;
+  const n = Math.min(10, x.length, y.length);
+  return x.slice(0, n) === y.slice(0, n);
+}
+
+test("16 fixtures parse with sane question counts", () => {
+  const files = readdirSync(extracted).filter((f) => f.endsWith(".txt") || f.endsWith(".md"));
+  assert.equal(files.length, 16);
+  for (const file of files) {
+    const raw = readFileSync(path.join(extracted, file), "utf8");
+    const stem = file.replace(/\.(txt|md)$/, "");
+    const result = parseSurveyText(raw, { name: file });
+    assert.ok(result.surveys.length >= 1, stem);
+    if (stem.includes("설문은이미지")) {
+      assert.equal(result.imageOnly, true);
+      assert.equal(questionCount(result.surveys[0]), 0);
+      assert.match(result.notice || "", /이미지/);
+      continue;
+    }
+    const total = result.surveys.reduce((n, s) => n + questionCount(s), 0);
+    const [lo, hi] = ranges[stem];
+    assert.ok(lo, `range missing for ${stem}`);
+    assert.ok(total >= lo && total <= hi, `${stem} questions ${total} not in ${lo}-${hi}`);
+    if (stem.includes("환경교육")) assert.ok(result.surveys.length >= 2, "환경 설문 2개");
+    if (stem.includes("독서생활")) assert.ok(result.surveys.length >= 3, "독서 설문 3개");
+    if (stem.includes("학교생활만족도")) assert.ok(result.surveys.length >= 3, "만족도 설문 3개");
+  }
+});
+
+test("학교급식 golden structure", () => {
+  const raw = readFileSync(path.join(extracted, "학교급식설문_학생용.txt"), "utf8");
+  const gold = JSON.parse(readFileSync(path.join(expectedDir, "학교급식설문_학생용.json"), "utf8"));
+  const survey = parseSurveyText(raw).surveys[0];
+  assert.match(survey.title, /설문지/);
+  assert.match(survey.title, /학기/);
+  assert.match(survey.suggestedTitle || "", /학교급식/);
+  assert.match(survey.suggestedTitle || "", /학생용/);
+  const items = itemsOf(survey).filter((it) => it.type !== "TEXT");
+  const expected = gold.sections.flatMap((s: { items: Item[] }) => s.items);
+  assert.equal(items.length, expected.length);
+  items.forEach((item, i) => {
+    assert.equal(item.type, expected[i].type, `${i} ${item.title}`);
+    assert.ok(similar(item.title, expected[i].title), `${item.title} ~ ${expected[i].title}`);
+  });
+  const q2 = items.find((it) => it.title.startsWith("2."));
+  const q5 = items.find((it) => it.title.startsWith("5."));
+  assert.equal(q2?.showIf?.q, 1);
+  assert.match(q2?.showIf?.option || "", /만족하지/);
+  assert.equal(q5?.showIf?.q, 4);
+  assert.match(q5?.showIf?.option || "", /안먹고/);
+  assert.ok(!items.some((it) => /통계표|선생님께/.test(it.title)));
+});
+
+test("2024 학부모 golden structure", () => {
+  const raw = readFileSync(path.join(extracted, "2024학교교육과정설문_학부모용.md"), "utf8");
+  const gold = JSON.parse(readFileSync(path.join(expectedDir, "2024학교교육과정설문_학부모용.json"), "utf8"));
+  const survey = parseSurveyText(raw).surveys[0];
+  assert.match(survey.title, /2024/);
+  assert.match(survey.title, /학부모/);
+  assert.ok(survey.sections.length >= 6);
+  const items = itemsOf(survey);
+  const checks = items.filter((it) => it.type === "CHECKBOX");
+  assert.ok(checks.length >= 3);
+  assert.ok(checks.some((it) => it.maxChoices === 3));
+  assert.ok(checks.some((it) => /학년/.test(it.title) && (it.options?.length || 0) >= 6));
+  const expected = gold.sections.flatMap((s: { items: Item[] }) => s.items).filter((it: Item) => it.type !== "TEXT");
+  const actual = items.filter((it) => it.type !== "TEXT");
+  let hit = 0;
+  for (const exp of expected) {
+    const found = actual.find((it) => it.type === exp.type && similar(it.title, exp.title));
+    if (found) hit++;
+  }
+  assert.ok(hit / expected.length >= 0.75, `close match ${hit}/${expected.length}`);
+});
+
+test("배치기관 golden grids and fields", () => {
+  const raw = readFileSync(path.join(extracted, "장애인일자리종합평가설문_배치기관담당자용.md"), "utf8");
+  const survey = parseSurveyText(raw).surveys[0];
+  assert.match(survey.title, /배치기관/);
+  const items = itemsOf(survey);
+  const drop = items.find((it) => it.type === "DROP_DOWN");
+  assert.ok(drop && (drop.options?.length || 0) >= 16);
+  const grids = items.filter((it) => it.type === "GRID");
+  const rowCounts = grids.map((g) => g.rows?.length || 0).sort((a, b) => a - b);
+  assert.deepEqual(rowCounts, [4, 5, 6, 13]);
+  assert.ok(grids.every((g) => (g.columns?.length || 0) >= 5));
+  const biz = items.find((it) => /사업유형/.test(it.title));
+  assert.equal(biz?.type, "RADIO");
+  assert.ok(biz?.options?.some((op) => op.includes("참여헝")));
+  assert.ok(items.some((it) => it.type === "SHORT_TEXT" && it.title === "ID"));
+  assert.ok(survey.sections.some((s) => (s.title || "").startsWith("Ⅰ")));
+  assert.ok(survey.sections.some((s) => (s.title || "").includes("배치기관")));
+});
+
+test("hwpx xml becomes questions", () => {
+  const xml = `<?xml version="1.0"?>
+<hs:sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+  <hp:p><hp:run><hp:t>학교 설문지(학생용)</hp:t></hp:run></hp:p>
+  <hp:p><hp:run><hp:t>1. 급식이 맛있나요?</hp:t></hp:run></hp:p>
+  <hp:p><hp:run><hp:t>① 맛있다 ② 보통이다 ③ 아니다</hp:t></hp:run></hp:p>
+  <hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1"><hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>안내 상자</hp:t></hp:run></hp:p></hp:subList><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p>
+</hs:sec>`;
+  const result = parseHwpxXml(xml);
+  const items = result.surveys[0].sections.flatMap((s) => s.items);
+  assert.match(result.surveys[0].title, /학생용/);
+  assert.equal(items[0].type, "RADIO");
+  assert.equal(items[0].options?.length, 3);
+});
