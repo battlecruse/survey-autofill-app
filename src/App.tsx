@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import QRCode from "qrcode";
 import { clearStoredAuth, signIn, signOut, type Session } from "./lib/auth";
-import { createGoogleForm, trashForm, type CreatedForm } from "./lib/forms";
+import { createGoogleForm, explainFetchError, trashForm, type CreatedForm } from "./lib/forms";
 import { loadHistory, removeHistory, saveHistory, type HistoryEntry } from "./lib/history";
 import { parseBytes } from "./lib/load";
 import { parseSurveyText, questionCount } from "./lib/parse";
@@ -235,7 +235,7 @@ export function App() {
       setStep("done");
       setStatus("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "설문지를 만들지 못했어요.");
+      setError(explainFetchError(err, "설문지를 만들지 못했어요."));
       setStatus("");
     } finally {
       setBusy(false);
@@ -262,7 +262,7 @@ export function App() {
       setHistory(removeHistory(row.id));
       setStatus("휴지통으로 옮겼어요");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "옮기지 못했어요.");
+      setError(explainFetchError(err, "옮기지 못했어요."));
     } finally {
       setBusy(false);
     }

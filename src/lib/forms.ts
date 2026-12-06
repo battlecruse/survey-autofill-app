@@ -95,12 +95,28 @@ function formsError(status: number, body: string): Error {
   return new Error(`설문지를 만들지 못했어요. (${status})`);
 }
 
+const NETWORK_MESSAGE = "인터넷 연결을 확인하고 다시 시도해 주세요.";
+
+export function explainFetchError(err: unknown, fallback: string): string {
+  const message = err instanceof Error ? err.message : "";
+  if (/failed to fetch|networkerror|load failed|network request failed/i.test(message)) return NETWORK_MESSAGE;
+  return message || fallback;
+}
+
+async function request(url: string, token: string, method: string, body: unknown): Promise<Response> {
+  try {
+    return await fetch(url, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    throw new Error(explainFetchError(err, NETWORK_MESSAGE));
+  }
+}
+
 async function post(url: string, token: string, body: unknown) {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const res = await request(url, token, "POST", body);
   if (!res.ok) throw formsError(res.status, await res.text());
   return res.json();
 }
@@ -149,10 +165,6 @@ export async function createGoogleForm(token: string, survey: Survey): Promise<C
 }
 
 export async function trashForm(token: string, fileId: string): Promise<void> {
-  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
-    method: "PATCH",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ trashed: true }),
-  });
+  const res = await request(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, token, "PATCH", { trashed: true });
   if (!res.ok) throw new Error("드라이브 휴지통으로 옮기지 못했어요. 이 앱이 만든 설문만 옮길 수 있어요.");
 }

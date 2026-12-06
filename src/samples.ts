@@ -32,7 +32,7 @@ const loaders: Record<string, () => Promise<{ default: string }>> = {
   year: () => import("../fixtures/qa/rhwp-raw/스스로해보는한해평가설문_학생용.txt?raw"),
   env: () => import("../fixtures/qa/rhwp-raw/환경교육만족도설문_신청자_피교육자용.txt?raw"),
   college: () => import("../fixtures/qa/rhwp-raw/대학생학교만족도조사설문.txt?raw"),
-  parent: () => import("../fixtures/qa/rhwp-raw/2024학교교육과정설문_학부모용.txt?raw"),
+  parent: () => import("./samples/parent-2024.txt?raw"),
   kedi: () => import("../fixtures/qa/rhwp-raw/방과후활동설문_학부모용_KEDI.txt?raw"),
 };
 
