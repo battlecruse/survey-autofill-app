@@ -8,10 +8,44 @@ const CIRCLED_SPLIT = new RegExp(`([${CIRCLED}])`, "u");
 
 const LIKERT_RE = /매우|전혀|그렇다|아니다|보통|만족|불만|않다|해당\s*없|자주|가끔|항상|아님|그러함|대체로/;
 
+const SCALE_LABELS: [string, string][] = [
+  ["극히드물다", "극히 드물다"],
+  ["가끔있었다", "가끔 있었다"],
+  ["종종있었다", "종종 있었다"],
+  ["대부분그랬다", "대부분 그랬다"],
+  ["전혀그렇지않다", "전혀 그렇지 않다"],
+  ["매우그렇지않다", "매우 그렇지 않다"],
+  ["대체로그렇지않다", "대체로 그렇지 않다"],
+  ["그렇지않다", "그렇지 않다"],
+  ["매우불만족", "매우 불만족"],
+  ["대체로불만족", "대체로 불만족"],
+  ["매우만족", "매우 만족"],
+  ["대체로만족", "대체로 만족"],
+  ["매우그렇다", "매우 그렇다"],
+  ["항상그렇다", "항상 그렇다"],
+  ["대체로그렇다", "대체로 그렇다"],
+  ["그저그렇다", "그저 그렇다"],
+  ["보통이다", "보통이다"],
+  ["해당없음", "해당 없음"],
+];
+
 function isScaleCell(cell: string): boolean {
-  if (!cell || cell.length > 16 || /^\d/.test(cell) || CIRCLED_RE.test(cell)) return false;
+  if (!cell || CIRCLED_RE.test(cell)) return false;
+  const compact = cell.replace(/\s+/g, "");
+  if (SCALE_LABELS.some(([key]) => compact.startsWith(key)) && compact.length <= 42) return true;
+  if (cell.length > 16 || /^\d/.test(cell)) return false;
   if ((cell.match(/[가-힣]/g) || []).length > 8) return false;
   return LIKERT_RE.test(cell);
+}
+
+function scaleLabel(cell: string): string {
+  const compact = cell.replace(/\s+/g, "");
+  for (const [key, label] of SCALE_LABELS) {
+    if (!compact.startsWith(key)) continue;
+    const rest = compact.slice(key.length);
+    return rest ? `${label}${rest}` : label;
+  }
+  return cell.replace(/\s+/g, " ").trim();
 }
 
 let seq = 0;
@@ -245,7 +279,8 @@ function textToBlocks(text: string): Block[] {
       !/^\s*>/.test(lines[i]) &&
       !/^\[table:/.test(lines[i]) &&
       !isHardBreak(lines[i]) &&
-      !isSoftBreak(lines[i])
+      !isSoftBreak(lines[i]) &&
+      !/^\s*[■⟦]/.test(buf[0] || "")
     ) {
       buf.push(lines[i]);
       i++;
@@ -258,6 +293,7 @@ function textToBlocks(text: string): Block[] {
 function isHardBreak(line: string): boolean {
   return (
     /^\s*\d{1,3}\s*(?:[-–]\s*\d{1,2})?\s*[.．]\s*\S/.test(line) ||
+    /^\s*[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ][.．\s]\s*\S/.test(line) ||
     /^\s*◈/.test(line) ||
     /^\s*♣/.test(line) ||
     /^\s*\d{1,2}\s*$/.test(line) ||
@@ -268,6 +304,8 @@ function isHardBreak(line: string): boolean {
 function isSoftBreak(line: string): boolean {
   const t = line.trim();
   if (!t) return false;
+  if (/^(자랑스럽게|총점에 대한|내년엔 꼭|나아진 점)/.test(t)) return true;
+  if (/^<유의사항>/.test(t) || /^\*\s+\S/.test(t)) return true;
   if (isOptionLine(t) || /^[◉◎※【]/.test(t) || /^[-–•]\s/.test(t)) return true;
   if (/^\d{4}\s*[.년]\s*\d{1,2}/.test(t)) return true;
   const tokens = t.split(/\s+/);
@@ -303,6 +341,7 @@ function tidy(s: string): string {
     .replace(/[ \t]+/g, " ")
     .replace(/\s*\n\s*/g, " ")
     .replace(/^#+\s*/, "")
+    .replace(/([은는을를])·(?=[가-힣])/g, "$1 ")
     .trim();
   const tokens = flat.split(" ");
   if (tokens.length >= 3 && tokens.length <= 4 && tokens.every((token) => token.length === 1 && /[가-힣]/.test(token))) {
@@ -450,6 +489,10 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
         ensureSection(sec);
         continue;
       }
+      if (/^※/.test(block.text) && section.title && !section.items.length && !pending) {
+        section.items.push({ ...makeItem("TEXT", "안내", false), description: block.text });
+        continue;
+      }
 
       if (applyFieldLine(block.text, section, () => flushPending())) {
         started = true;
@@ -467,6 +510,36 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
       ) {
         flushText();
         pending = questionFromLine(`1. ${block.text}`) || makeItem("DROP_DOWN", `1. ${block.text}`, true);
+        started = true;
+        continue;
+      }
+
+      if (pending && /1\s*순위/.test(block.text) && /2\s*순위/.test(block.text)) {
+        const num = questionKey(pending.title);
+        const first = makeItem("SHORT_TEXT", `${pending.title} 1순위 (번호)`, false);
+        const second = makeItem("SHORT_TEXT", `${num}. 2순위 (번호)`, false);
+        pending = null;
+        section.items.push(first, second);
+        started = true;
+        continue;
+      }
+      if (pending && /^(시간|회|명|개|세)$/.test(block.text.replace(/\s+/g, ""))) {
+        const unit = block.text.replace(/\s+/g, "");
+        if (!new RegExp(`\\(${unit}\\)`).test(pending.title)) pending.title = `${pending.title} (${unit})`;
+        if (pending.type === "PARAGRAPH_TEXT") pending.type = "SHORT_TEXT";
+        continue;
+      }
+      if (
+        !pending &&
+        !questionFromLine(block.text) &&
+        /[?？]\s*$/.test(block.text) &&
+        block.text.length > 8 &&
+        block.text.length < 80 &&
+        nextBlock?.kind === "p" &&
+        isOptionLine(nextBlock.text)
+      ) {
+        flushText();
+        pending = makeItem("RADIO", block.text.replace(/\s+/g, " ").trim(), true);
         started = true;
         continue;
       }
@@ -502,6 +575,20 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
         continue;
       }
 
+      if (!questionFromLine(block.text) && hasMarkers(block.text) && /[?？]/.test(block.text)) {
+        const cut = block.text.search(CIRCLED_RE);
+        const title = cut > 0 ? block.text.slice(0, cut).replace(/\s+/g, " ").trim() : "";
+        const opts = splitOptions(block.text);
+        if (title.length > 8 && title.length < 80 && opts.length >= 2) {
+          flushText();
+          flushPending();
+          pending = makeItem("RADIO", title, true);
+          pending.options = opts;
+          started = true;
+          continue;
+        }
+      }
+
       const q = questionFromLine(block.text);
       if (q) {
         flushText();
@@ -529,7 +616,21 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
 
       if (pending && isOptionLine(block.text)) {
         pending.options = [...(pending.options || []), ...splitOptions(block.text)];
-        if (pending.type === "PARAGRAPH_TEXT" || pending.type === "SHORT_TEXT") pending.type = "RADIO";
+        if (pending.type === "PARAGRAPH_TEXT" || pending.type === "SHORT_TEXT") {
+          pending.type = /차례대로|순위/.test(pending.title) ? "CHECKBOX" : "RADIO";
+        }
+        continue;
+      }
+      if (/보기 중\s*1개를 선택/.test(block.text)) {
+        flushPending();
+        flushText();
+        section.items.push({ ...makeItem("TEXT", "안내", false), description: block.text.replace(/\s+/g, " ").trim() });
+        started = true;
+        continue;
+      }
+      if ((/^<유의사항>/.test(block.text) || /^\*\s+\S/.test(block.text)) && section.items.length) {
+        const prev = section.items[section.items.length - 1];
+        prev.description = [prev.description, block.text.replace(/\s+/g, " ").trim()].filter(Boolean).join("\n");
         continue;
       }
       if (/^【/.test(block.text) || /^2023학년도 학교 행사/.test(block.text)) {
@@ -556,6 +657,10 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
       }
 
       if (/^[◉◎※]/.test(block.text) || (textBuf && /^[-–•※]/.test(block.text))) {
+        if (/^[◉◎※]/.test(block.text) && !itemCount() && !pending && !section.title) {
+          desc.push(block.text);
+          continue;
+        }
         if (/^[◉◎※]/.test(block.text)) flushPending();
         if (!textBuf) {
           textBuf = makeItem("TEXT", "안내", false);
@@ -596,6 +701,25 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
         if (out.follow) pendingFollow = out.follow;
         continue;
       }
+      if (out.kind === "note" && pending) {
+        pending.type = "TEXT";
+        pending.required = false;
+        pending.description = out.text;
+        section.items.push(pending);
+        pending = null;
+        started = true;
+        continue;
+      }
+      if (out.kind === "items" && pending && !pending.options?.length && out.items.length && out.items.every((it) => it.type === "SHORT_TEXT")) {
+        const num = questionKey(pending.title);
+        pending.type = "TEXT";
+        pending.required = false;
+        const fields = out.items.map((it) => ({ ...it, title: /^\d/.test(it.title) ? it.title : `${num}. ${it.title}` }));
+        section.items.push(pending, ...fields);
+        pending = null;
+        started = true;
+        continue;
+      }
       if (out.kind === "grid" && pending && !(pending.options && pending.options.length)) {
         for (const g of out.items) {
           if ((g.type === "GRID" || g.type === "CHECKBOX_GRID") && !g.title) g.title = pending.title;
@@ -621,6 +745,12 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
         section.items.push(...out.items);
         started = true;
       } else if (out.kind === "text" && out.text) {
+        const note = out.text.replace(/\s+/g, " ").trim();
+        if ((/^<유의사항>/.test(note) || /^\*\s+\S/.test(note)) && section.items.length) {
+          const prev = section.items[section.items.length - 1];
+          prev.description = [prev.description, note].filter(Boolean).join("\n");
+          continue;
+        }
         if (!itemCount()) desc.push(out.text);
         else section.items.push({ ...makeItem("TEXT", out.text.slice(0, 40), false), description: out.text });
       }
@@ -632,10 +762,22 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
   return surveys.filter((s) => s.title || questionCount(s) > 0);
 }
 
+function polishDescription(text: string): string {
+  const at = text.search(/안녕하/);
+  if (at > 0 && /조사\s*일시|코드\s*번호|확\s*인/.test(text.slice(0, at))) text = text.slice(at);
+  return text
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter((line) => line && !isCoverField(line) && !/^[-–—]+$/.test(line))
+    .join("\n\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .trim();
+}
+
 function finishSurvey(survey: Survey, desc: string[]): Survey {
   if (!survey.title) survey.title = "설문";
-  survey.description = desc.join("\n\n").replace(/\s+\n/g, "\n").trim();
-  survey.sections = survey.sections.filter((s, i) => s.items.length || s.title || i === 0);
+  survey.description = polishDescription(desc.join("\n\n"));
+  survey.sections = survey.sections.filter((s) => s.items.length || s.title);
   if (!survey.sections.length) survey.sections.push({ id: nid("sec"), title: null, items: [] });
   return sanitizeSurvey(survey);
 }
@@ -708,7 +850,7 @@ function joinSection(hold: string, text: string): string | "HOLD" | null {
 function sectionTitleOf(text: string): string | null {
   const t = text.trim();
   if (/^[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]$/.test(t)) return t;
-  if (/^[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ][.．]\s*\S/.test(t) && t.length < 40) return t;
+  if (/^[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ][.．]?\s+\S/.test(t) && t.length < 90 && !/[?？]/.test(t) && !/설문지/.test(t)) return t;
   if (/^제\s*\d+\s*(부|장|영역)/.test(t) && t.length < 40) return t;
   if (/^[■◆▶]\s*\S/.test(t) && t.length < 30 && !hasMarkers(t)) return t.replace(/^[■◆▶]\s*/, "");
   return null;
@@ -791,6 +933,11 @@ function questionFromLine(text: string): Item | null {
   }
   if (aside) item.description = aside;
   applyShowIf(item);
+  if (/^다음은(\s|에\b|방과)/.test(rest) && /질문입니다/.test(rest) && !opts.length) {
+    item.type = "TEXT";
+    item.required = false;
+    return item;
+  }
   if (/차례대로|순위/.test(title)) {
     item.type = item.options?.length ? "CHECKBOX" : "PARAGRAPH_TEXT";
     item.confidence = "low";
@@ -876,7 +1023,7 @@ function isCoverField(text: string): boolean {
 }
 
 function isClosing(text: string): boolean {
-  return /바쁘신 중에도|귀중한 시간을 내어|★\s*감사합니다|감사합니다\s*★/.test(text);
+  return /바쁘신 중에도|귀중한 시간을 내어|★\s*감사합니다|감사합니다\s*★|★?\s*지금까지 설문에 응답/.test(text);
 }
 
 function isSpacedSignature(text: string): boolean {
@@ -958,7 +1105,7 @@ function applyPlural(item: Item) {
     item.type = "RADIO";
     return;
   }
-  if (max || /중복|모두\s*(고르|표시|선택)|모든\s*항목|복수|여러\s*개|동그라미/.test(src)) {
+  if (max || (/중복|모두\s*(고르|표시|선택)|모든\s*항목|복수|여러\s*개|동그라미/.test(src) && !/주장애/.test(src))) {
     if (item.options?.length || item.type === "CHECKBOX") item.type = "CHECKBOX";
     if (max && max > 1) item.maxChoices = max;
   }
@@ -1062,6 +1209,7 @@ type TableRead =
   | { kind: "options"; options: string[]; follow?: string }
   | { kind: "grid"; items: Item[] }
   | { kind: "items"; items: Item[] }
+  | { kind: "note"; text: string }
   | { kind: "text"; text: string };
 
 function readTable(rows: string[][]): TableRead {
@@ -1084,11 +1232,15 @@ function readTable(rows: string[][]): TableRead {
     for (const row of matrix.slice(checkHeader + 1)) {
       const texts = row.map(collapseCell).filter((c) => c && !/현재|희망/.test(c));
       if (!texts.length) continue;
-      if (texts.length === 1 && texts[0].length <= 16 && !/[()]/.test(texts[0]) && /활동|관련|기타|영역/.test(texts[0])) {
+      const label = texts[texts.length - 1];
+      if (label.startsWith("[")) {
+        rows.push(label);
+        continue;
+      }
+      if (texts.length === 1 && texts[0].length <= 16 && !/[()]/.test(texts[0]) && /활동|관련|^기타$|영역/.test(texts[0])) {
         category = texts[0];
         continue;
       }
-      const label = texts[texts.length - 1];
       rows.push(category ? `[${category}] ${label}` : label);
     }
     if (rows.length >= 3 && columns.length >= 2) {
@@ -1106,6 +1258,11 @@ function readTable(rows: string[][]): TableRead {
     const merged = [...before, ...items, ...after];
     if (merged.length) return { kind: merged.some((i) => i.type === "GRID") ? "grid" : "items", items: merged };
   }
+
+  const entry = entryFields(matrix);
+  if (entry?.length) return { kind: "items", items: entry };
+  const note = numberedNote(matrix);
+  if (note) return { kind: "note", text: note };
 
   if (fieldTable) {
     const fields = itemsFromRows(matrix);
@@ -1137,50 +1294,139 @@ function isGridBody(row: string[], header: string[]): boolean {
 
 function gridsFrom(matrix: string[][], headerAt: number): Item[] {
   const header = matrix[headerAt].map(collapseCell);
-  const columns = header.filter((c) => isScaleCell(c));
+  const columns = header.filter((c) => isScaleCell(c)).map(scaleLabel);
   if (columns.length < 2) return [];
   const items: Item[] = [];
   let area = "";
-  let rows: string[] = [];
-  const push = () => {
-    if (!rows.length) return;
-    const item = makeItem("GRID", area || "", false);
-    item.rows = rows;
-    item.columns = columns;
-    item.required = false;
-    items.push(item);
-    rows = [];
-  };
+  const rows: string[] = [];
   for (const row of matrix.slice(headerAt + 1)) {
     const cells = row.map(collapseCell);
     if (cells.every((c) => !c)) continue;
-    const texts = cells.filter((c) => c && !isScaleCell(c) && !new RegExp(`^[${CIRCLED}]$`, "u").test(c));
+    const texts = cells.filter((c) => c && c !== "질문내용" && !isScaleCell(c) && !new RegExp(`^[${CIRCLED}]$`, "u").test(c));
     if (!texts.length) continue;
     if (/합계|소계|총점|점수\s*합계/.test(texts.join(" "))) continue;
-    if (/적어\s*주|서술|의견/.test(texts.join(" ")) && !/^\d/.test(texts[0] || "")) {
-      push();
+    if (/적어\s*주|서술형/.test(texts.join(" ")) && !/^\d/.test(texts[0] || "")) {
       const para = makeItem("PARAGRAPH_TEXT", texts.join(" ").replace(/\(\d{1,2}\)$/, "").trim(), false);
       items.push(para);
       continue;
     }
     let label = texts[texts.length - 1];
-    if (texts.length >= 2 && !/^\d/.test(texts[0]) && texts[0].length <= 16) {
-      if (texts[0] !== area) {
-        push();
-        area = texts[0];
-      }
-      label = texts[texts.length - 1];
+    const head = texts[0];
+    if (texts.length >= 2 && head !== label && !/^\d/.test(head) && head.length <= 16 && /단계|방식|영역|활동|관련/.test(head)) {
+      area = head.replace(/^\[|\]$/g, "");
     }
     label = label.trim();
-    if (label) rows.push(label);
+    if (!label || label === "질문내용") continue;
+    if (label.startsWith("[")) rows.push(label);
+    else rows.push(area ? `[${area}] ${label}` : label);
   }
-  push();
+  if (rows.length) {
+    const item = makeItem("GRID", "", false);
+    item.rows = rows;
+    item.columns = columns;
+    item.required = false;
+    items.push(item);
+  }
   return items;
+}
+
+function entryFields(matrix: string[][]): Item[] | null {
+  const header = matrix[0]?.map(collapseCell) || [];
+  if (!header.includes("질문내용")) return null;
+  if (header.filter((cell) => isScaleCell(cell)).length >= 3) return null;
+  const body = matrix.slice(1).map((row) => row.map(collapseCell));
+  if (!body.length) return null;
+  if (body.length === 1) {
+    const items: Item[] = [];
+    header.forEach((head, index) => {
+      if (!head || head === "질문내용" || head.length > 20) return;
+      const unit = body[0][index] || "";
+      const title = unit && isUnitValue(unit) ? `${head} (${unit})` : head;
+      items.push(makeItem("SHORT_TEXT", title, false));
+    });
+    return items.length ? items : null;
+  }
+  const named = header.filter((head) => head && head !== "질문내용");
+  if (named.length === 1) {
+    const items: Item[] = [];
+    for (const row of body) {
+      const label = row.find((cell) => cell && cell !== "질문내용" && !isUnitValue(cell));
+      const unit = row.find((cell) => isUnitValue(cell));
+      if (!label) continue;
+      items.push(makeItem("SHORT_TEXT", unit ? `${label} (${unit})` : label, false));
+    }
+    return items.length ? items : null;
+  }
+  return null;
+}
+
+function numberedNote(matrix: string[][]): string | null {
+  const lines: string[] = [];
+  for (const raw of matrix) {
+    const cells = raw.map(collapseCell).filter(Boolean);
+    if (!cells.length) continue;
+    if (cells.every((cell) => /^(번호|구분)$/.test(cell))) continue;
+    if (cells.length >= 2 && /^\d{1,2}$/.test(cells[0]) && cells[1].length > 2) {
+      lines.push(`${cells[0]} ${cells.slice(1).join(" ")}`);
+      continue;
+    }
+    return null;
+  }
+  return lines.length >= 3 ? lines.join(" / ") : null;
 }
 
 function isUnitValue(value: string): boolean {
   const t = value.replace(/\s/g, "");
-  return !t || /^(년)?개월$|^세$|^년$/.test(t) || /년개월/.test(t);
+  return !t || /^(년|개월|년개월|세|명|개|회|시간|횟수)$/.test(t) || /년개월/.test(t);
+}
+
+function fieldLabel(raw: string): string {
+  return raw
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/귀하의(?=\S)/g, "귀하의 ")
+    .replace(/귀\s*기관의(?=\S)/g, "귀 기관의 ")
+    .replace(/의(?=동)/g, "의 ")
+    .replace(/동\s*사업/g, "동 사업")
+    .replace(/사업(?=참여연수|담당기간)/g, "사업 ")
+    .replace(/의료기관(?=이용)/g, "의료기관 ")
+    .replace(/(\S)\(/g, "$1 (")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const BARE_FIELD = /^(ID|수행기관명|근무지|사업유형|성별|기관유형|거주지|연령|학력|최종학력|최종전공분야|장애정도|장애유형|직업)$/;
+
+function itemsFromFieldRow(cells: string[]): Item[] {
+  const items: Item[] = [];
+  const vals = cells.map(collapseCell);
+  for (let i = 0; i < vals.length; i++) {
+    const cell = vals[i];
+    if (!cell) continue;
+    if (hasMarkers(cell)) {
+      const prev = [...vals.slice(0, i)].reverse().find((value) => value && !hasMarkers(value) && !isUnitValue(value)) || "선택";
+      const note = cell.match(/※[^①②③④⑤⑥⑦⑧⑨⑩⓪]+/);
+      const opts = splitOptions(cell);
+      if (opts.length >= 2) {
+        const title = note ? `${fieldLabel(prev)} (${note[0].trim()})` : fieldLabel(prev);
+        const item = makeItem(opts.length >= 12 ? "DROP_DOWN" : "RADIO", title, true);
+        item.options = opts;
+        finalizeChoice(item);
+        items.push(item);
+      }
+      continue;
+    }
+    const next = vals[i + 1] || "";
+    if (next && isUnitValue(next) && !hasMarkers(next)) {
+      items.push(makeItem("SHORT_TEXT", `${fieldLabel(cell)} (${next.replace(/\s+/g, " ").trim()})`, false));
+      i++;
+      continue;
+    }
+    if (BARE_FIELD.test(cell.replace(/\s/g, "")) && !hasMarkers(next)) {
+      items.push(makeItem("SHORT_TEXT", fieldLabel(cell), false));
+    }
+  }
+  return items;
 }
 
 function itemsFromRows(matrix: string[][]): Item[] {
@@ -1190,10 +1436,16 @@ function itemsFromRows(matrix: string[][]): Item[] {
     const texts = cells.filter(Boolean);
     if (!texts.length) continue;
     const joined = texts.join(" ");
+    if (/^안녕하/.test(joined)) continue;
+    const fields = itemsFromFieldRow(cells);
+    if (fields.length) {
+      items.push(...fields);
+      continue;
+    }
     if (hasMarkers(joined)) {
-      const label =
-        cells.find((c) => c && !hasMarkers(c) && c.length < 24 && !isUnitValue(c) && !/조사기관|전화|메일/.test(c)) ||
-        "선택";
+      const label = fieldLabel(
+        cells.find((c) => c && !hasMarkers(c) && !isUnitValue(c) && !/조사기관|전화|메일/.test(c)) || "선택",
+      );
       const opts = splitOptions(joined);
       if (opts.length >= 2 && !/조사기관|전화/.test(label)) {
         const item = makeItem(opts.length >= 12 ? "DROP_DOWN" : "RADIO", label.replace(/[:：]$/, ""), true);
@@ -1201,25 +1453,6 @@ function itemsFromRows(matrix: string[][]): Item[] {
         finalizeChoice(item);
         items.push(item);
       }
-      for (const extra of texts) {
-        if (hasMarkers(extra) || extra === label || isUnitValue(extra)) continue;
-        if (/연령/.test(extra)) items.push(makeItem("SHORT_TEXT", "연령", false));
-        else if (/연수/.test(extra)) items.push(makeItem("SHORT_TEXT", "귀 기관의 동 사업 참여연수", false));
-      }
-      continue;
-    }
-    const answerish = texts.filter((c) => /^(ID|수행기관명)$/i.test(c) || /참여연수|귀 기관/.test(c));
-    const filled = texts.filter((c) => !answerish.includes(c) && !isUnitValue(c));
-    if (answerish.length && filled.length === 0) {
-      for (const label of answerish) {
-        const title = /연수/.test(label) ? "귀 기관의 동 사업 참여연수" : label;
-        items.push(makeItem("SHORT_TEXT", title, false));
-      }
-      continue;
-    }
-    if (texts.length <= 2 && texts.join("").length > 24 && !/조사기관|전화|@|http/i.test(joined)) {
-      const title = texts[0].slice(0, 40);
-      items.push({ ...makeItem("TEXT", title, false), description: joined });
     }
   }
   return dedupeItems(items);

@@ -94,7 +94,7 @@ export function recoverFlatText(raw: string): string {
   const lines = cleaned.split(/\r?\n/);
   const restored = extractGrids(lines, cleaned);
   const joined = joinContinuations(restored);
-  return moveNoticeUnderTitle(joined).join("\n");
+  return recoverYearEnd(moveNoticeUnderTitle(joined)).join("\n");
 }
 
 function extractGrids(lines: string[], doc: string): string[] {
@@ -117,7 +117,7 @@ function extractGrids(lines: string[], doc: string): string[] {
         out.pop();
         continue;
       }
-      if (isJunk(last) || /항목/.test(last.replace(/\s+/g, ""))) {
+      if (isCornerLine(last)) {
         const popped = out.pop() || "";
         if (/항목/.test(popped.replace(/\s+/g, ""))) corner = "항목(배점)";
         continue;
@@ -240,6 +240,7 @@ function scanBody(lines: string[], start: number, doc: string): { chunks: BodyCh
       i = vertical.end;
       continue;
     }
+    if (/^[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ][.．\s]/.test(lines[i].trim())) break;
     if (/앞에서 작성|네 영역|자랑스럽게|실천하고 싶은|총점에 대한|작년과 비교/.test(lines[i])) break;
     const alone = lines[i].trim().replace(/\s+/g, "");
     if (KNOWN_SECTION.has(alone) && rows.length) {
@@ -257,7 +258,15 @@ function scanBody(lines: string[], start: number, doc: string): { chunks: BodyCh
       i++;
       continue;
     }
-    if (/적어\s*주|의견을|건의해|자유롭게/.test(lines[i]) && !/\(\d+\)\s*$/.test(lines[i].trim())) break;
+    if (/적어\s*주|의견을|건의해|자유롭게/.test(lines[i]) && !/^\s*\d{1,2}\s*[.．]/.test(lines[i]) && !/\(\d+\)\s*$/.test(lines[i].trim())) break;
+    const areaHead = takeAreaHead(lines, i);
+    if (areaHead && rows.length) {
+      flush();
+      section = prettyArea(areaHead.text, doc);
+      category = "";
+      i = areaHead.end;
+      continue;
+    }
     if (/^※/.test(lines[i].trim()) && rows.length) break;
     const circles = followingCircles(lines, i + 1);
     if (circles >= 3) {
@@ -300,11 +309,17 @@ function takeVertical(lines: string[], start: number): { text: string; end: numb
   const parts: string[] = [];
   let j = start;
   let blanks = 0;
-  while (j < lines.length && parts.length < 12) {
+  while (j < lines.length && parts.length < 16) {
     if (!lines[j].trim()) {
       if (!parts.length) return null;
       blanks++;
       if (blanks > 1) break;
+      j++;
+      continue;
+    }
+    if (isJoiner(lines[j]) && parts.length) {
+      blanks = 0;
+      parts.push(lines[j].trim());
       j++;
       continue;
     }
@@ -331,6 +346,7 @@ function isFragment(line: string): boolean {
 
 function prettyArea(collapsed: string, doc: string): string {
   const spaced = /스스로\s*해보는|한해\s*평가/.test(doc);
+  const key = collapsed.replace(/[·․・.ㆍ\s]/g, "");
   const dict: Record<string, string> = {
     학교생활: spaced ? "학교 생활" : "학교생활",
     가정생활: "가정 생활",
@@ -347,11 +363,12 @@ function prettyArea(collapsed: string, doc: string): string {
     "교재·과제물": "교재·과제물",
     수업분위기: "수업분위기",
     평가: "평가",
+    인생관: "교직관 및 인생관",
     학생에관한사항: "학생에 관한 사항",
     담임선생님에관한사항: "담임선생님에 관한 사항",
     선생님에관한사항: "선생님에 관한 사항",
   };
-  return dict[collapsed] || collapsed;
+  return dict[key] || dict[collapsed] || collapsed;
 }
 
 function gridTitle(banner: string, section: string, corner: string, doc: string): string {
@@ -411,12 +428,38 @@ function splitVertical(collapsed: string): { banner: string; section: string } {
 
 function upcomingRow(lines: string[], start: number): boolean {
   let seen = 0;
-  for (let i = start; i < lines.length && seen < 6; i++) {
+  for (let i = start; i < lines.length && seen < 4; i++) {
     if (!lines[i].trim()) continue;
+    const t = lines[i].trim();
+    if (/^[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]/.test(t) || isRealQuestion(lines[i])) return false;
     seen++;
-    if (/^\s*\d{1,2}\s*[.)]/.test(lines[i]) && !isRealQuestion(lines[i])) return true;
+    if (/^\d{1,2}\s*[.．]\s*\S/.test(t)) return true;
   }
   return false;
+}
+
+function isCornerLine(line: string): boolean {
+  const t = line.trim().replace(/\s+/g, "");
+  if (!t || t.length > 12) return false;
+  return /^(영역|문항|A|B|점수|이유|프로그램|통계자료|설문내용|항목(?:\(배점\))?)$/.test(t) || /^해당난에표/.test(t);
+}
+
+function isJoiner(line: string): boolean {
+  return /^[·․・.ㆍ]$/.test(line.trim());
+}
+
+function takeAreaHead(lines: string[], index: number): { text: string; end: number } | null {
+  const current = lines[index].trim();
+  if (!current || current.length > 16 || /^\d/.test(current) || isRealQuestion(lines[index])) return null;
+  const nextAt = nextNonEmpty(lines, index + 1);
+  if (nextAt >= lines.length) return null;
+  const next = lines[nextAt].trim();
+  if (!next || next.length > 12 || /^\d/.test(next)) return null;
+  const merged = `${current}${next}`.replace(/\s+/g, "");
+  if (!/교직관|인생관|학습방법|과제물/.test(merged)) return null;
+  const after = nextNonEmpty(lines, nextAt + 1);
+  if (after >= lines.length || !/^\d{1,2}\s*[.．]/.test(lines[after].trim())) return null;
+  return { text: merged, end: nextAt + 1 };
 }
 
 function isCircledOnly(line: string): boolean {
@@ -454,8 +497,8 @@ function isRowLine(lines: string[], index: number): boolean {
 function isCategoryLine(line: string): boolean {
   const t = line.trim();
   if (!t || t.length > 20 || /[()（）?？\d]/.test(t)) return false;
-  if (isScaleAtom(line) || isJunk(line) || isFragment(line)) return false;
-  return /활동|관련|기타|영역/.test(t);
+  if (isScaleAtom(line) || isJunk(line)) return false;
+  return /활동|관련|^기타$|영역/.test(t);
 }
 
 function withCategory(category: string, label: string): string {
@@ -481,7 +524,8 @@ function nextNonEmpty(lines: string[], start: number): number {
 
 function collapseSpaced(s: string): string {
   const t = s.trim();
-  if (/[가-힣]\s{2,}[가-힣]/.test(t) && t.replace(/\s/g, "").length <= 16) return t.replace(/\s+/g, "");
+  const collapsed = t.replace(/\s+/g, "");
+  if (/[가-힣]\s+[가-힣]/.test(t) && collapsed.length <= 8 && !/[0-9()?？]/.test(t)) return collapsed;
   return t.replace(/[ \t]+/g, " ");
 }
 
@@ -520,8 +564,25 @@ function isBoundary(line: string): boolean {
   if (/^[|■⟦※♣◈◉◎【]/.test(t)) return true;
   if (new RegExp("^[①②③④⑤⑥⑦⑧⑨⑩❶❷❸❹❺]").test(t)) return true;
   if (/^\d{1,2}\s*(?:[-–]\s*\d{1,2})?\s*[.．]\s*\S/.test(t)) return true;
+  if (/^[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ][.．\s]\s*\S/.test(t)) return true;
   if (/설문지/.test(t) && t.length < 70) return true;
   return false;
+}
+
+function recoverYearEnd(lines: string[]): string[] {
+  const start = lines.findIndex((line) => /앞에서 작성한 것을 기초로/.test(line));
+  if (start < 0) return lines;
+  const areas = ["학교 생활", "가정 생활", "교우 관계", "자유 생활"];
+  const synthetic = [
+    "■ 영역별 정리",
+    "네 영역 중에서 가장 자랑스럽게 생각되는 한 영역은?",
+    ...areas.map((area, index) => `${"①②③④"[index]} ${area}`),
+    "자랑스럽게 생각되는 이유",
+    "총점에 대한 나의 느낌",
+    ...areas.map((area) => `내년엔 꼭 실천하고 싶은 것은? — ${area}`),
+    "나아진 점 / 잘못된 점 (영역별 합계 표)",
+  ];
+  return [...lines.slice(0, start), ...synthetic];
 }
 
 function moveNoticeUnderTitle(lines: string[]): string[] {

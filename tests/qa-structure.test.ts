@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { parseBytes } from "../src/lib/load.ts";
@@ -88,6 +88,59 @@ test("HWPX 표 칸을 읽어 배치기관 그리드를 만든다", async () => {
   assert.equal(gridsOf(itemsOf(parsed.surveys)).length, 4);
   assert.ok(!JSON.stringify(parsed.surveys).includes("Clickhere"));
 });
+
+function normText(value: string): string {
+  return value.replace(/\s+/g, "").replace(/[∨⋁·․]/g, "").replace(/\//g, "");
+}
+
+function comparableItems(surveys: Survey[]): Item[] {
+  return surveys
+    .flatMap((survey) => survey.sections.flatMap((section) => section.items))
+    .filter((item) => !(item.type === "TEXT" && item.title === "안내"));
+}
+
+test("16개 기대 JSON과 문항 종류·표 크기가 맞다", async () => {
+  const names = readdirSync(goldDir)
+    .filter((file) => file.endsWith(".json"))
+    .map((file) => file.replace(/\.json$/, ""));
+  assert.ok(names.length >= 14);
+  for (const name of names) {
+    const gold = JSON.parse(readFileSync(path.join(goldDir, `${name}.json`), "utf8"));
+    if (gold.imageOnly) {
+      const image = parseRaw(name);
+      assert.equal(image.length, 1, name);
+      assert.equal(itemsOf(image).length, 0, name);
+      continue;
+    }
+    const hwpx = path.join(root, "fixtures/qa/hwpx", `${name}.hwpx`);
+    const got = existsHwpx(hwpx) ? (await parseBytes(readFileSync(hwpx), `${name}.hwpx`)).surveys : parseRaw(name);
+    const expected = (gold.surveys || [gold]) as Survey[];
+    assert.equal(got.length, expected.length, name);
+    const gotItems = comparableItems(got);
+    const expItems = comparableItems(expected);
+    assert.equal(gotItems.length, expItems.length, `${name} 문항 수`);
+    gotItems.forEach((item, index) => {
+      const want = expItems[index];
+      assert.equal(item.type, want.type, `${name} ${index} ${item.title}`);
+      const wantHead = normText(want.title.split("…")[0]).slice(0, 18);
+      assert.equal(normText(item.title).slice(0, wantHead.length), wantHead, `${name} ${item.title}`);
+      if (want.options?.length) assert.equal(item.options?.length, want.options.length, `${name} 보기 ${item.title}`);
+      if (want.rows?.length) {
+        assert.equal(item.rows?.length, want.rows.length, `${name} 행 ${item.title}`);
+        assert.equal(item.columns?.length, want.columns?.length, `${name} 열 ${item.title}`);
+      }
+    });
+  }
+});
+
+function existsHwpx(file: string): boolean {
+  try {
+    readFileSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 test("정답 JSON이 있는 샘플은 설문 수와 그리드 열이 어긋나지 않는다", () => {
   const names = ["2024학교교육과정설문_학부모용", "교육계획수립설문_교사용", "학교급식설문_학생용", "방과후학교설문_학부모용"];

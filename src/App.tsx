@@ -161,7 +161,7 @@ export function App() {
   }
 
   async function makeForm() {
-    if (!survey) return;
+    if (!survey || survey.imageOnly) return;
     setError("");
     if (!session || session.missingDrive) {
       const fake: CreatedForm = {
@@ -268,7 +268,7 @@ export function App() {
             <div className="history">
               {surveys.map((row, index) => (
                 <button key={row.id} className="btn" onClick={() => { setActive(index); setStep("edit"); }}>
-                  {row.title} · 문항 {questionCount(row)}
+                  {row.title} · 문항 {row.sections.reduce((n, section) => n + section.items.length, 0)}
                 </button>
               ))}
             </div>
@@ -479,7 +479,7 @@ function Editor(props: {
       <div className="row">
         <button className="btn" onClick={props.onAdd}>문항 추가</button>
         <button className="btn" onClick={props.onBack}>처음으로</button>
-        <button className="btn hot" disabled={props.busy || props.count === 0} onClick={props.onCreate}>
+        <button className="btn hot" disabled={props.busy || props.count === 0 || !!survey.imageOnly} onClick={props.onCreate}>
           구글 설문 만들기
         </button>
       </div>
