@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import QRCode from "qrcode";
-import mealSample from "../fixtures/extracted/학교급식설문_학생용.txt?raw";
-import { signIn, type Session } from "./lib/auth";
-import { createGoogleForm, type CreatedForm } from "./lib/forms";
-import { loadHistory, saveHistory, type HistoryEntry } from "./lib/history";
+import { clearStoredAuth, signIn, signOut, type Session } from "./lib/auth";
+import { createGoogleForm, trashForm, type CreatedForm } from "./lib/forms";
+import { loadHistory, removeHistory, saveHistory, type HistoryEntry } from "./lib/history";
 import { parseBytes } from "./lib/load";
 import { parseSurveyText, questionCount } from "./lib/parse";
+import { itemCount, loadSample, SAMPLES } from "./samples";
 import type { Item, ItemType, Survey } from "./lib/types";
 
 const TYPES: { id: ItemType; label: string }[] = [
@@ -29,6 +29,14 @@ const blankItem = (): Item => ({
   confidence: "med",
 });
 
+type Step = "home" | "pick" | "edit" | "done";
+
+function stageOf(step: Step): 0 | 1 | 2 {
+  if (step === "home") return 0;
+  if (step === "done") return 2;
+  return 1;
+}
+
 export function App() {
   const params = new URLSearchParams(location.search);
   const [session, setSession] = useState<Session | null>(null);
@@ -39,7 +47,7 @@ export function App() {
   const [notice, setNotice] = useState("");
   const [paste, setPaste] = useState("");
   const [showPaste, setShowPaste] = useState(false);
-  const [step, setStep] = useState<"home" | "pick" | "edit" | "done">(params.get("demo") === "1" ? "edit" : "home");
+  const [step, setStep] = useState<Step>(params.get("demo") === "1" ? "edit" : "home");
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<CreatedForm | null>(null);
   const [demoResult, setDemoResult] = useState(false);
@@ -48,10 +56,31 @@ export function App() {
   const [updateTo, setUpdateTo] = useState("");
 
   const survey = surveys[active];
+  const showDock = step !== "home";
 
   useEffect(() => {
+    clearStoredAuth();
     setHistory(loadHistory());
-    if (params.get("demo") === "1") openText(mealSample, "학교급식 샘플");
+    if (params.get("account") === "preview") {
+      setSession({
+        token: "",
+        email: "teacher@example.com",
+        name: "김선생",
+        picture: "",
+        scope: "",
+        missingDrive: false,
+      });
+    }
+    if (params.get("demo") === "1") {
+      loadSample("meal")
+        .then((result) => {
+          setNotice(result.notice || "");
+          setSurveys(result.surveys);
+          setActive(0);
+          setStep(result.surveys.length > 1 ? "pick" : "edit");
+        })
+        .catch(() => setError("샘플을 불러오지 못했어요."));
+    }
     const base = import.meta.env.BASE_URL;
     fetch(`${base}version.json`, { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
@@ -73,15 +102,18 @@ export function App() {
     QRCode.toDataURL(url, { margin: 1, width: 360 }).then(setQr).catch(() => setQr(""));
   }, [created]);
 
-  function openText(text: string, name: string) {
-    setError("");
-    const result = parseSurveyText(text, { name });
+  function applyParsed(result: { surveys: Survey[]; notice?: string }) {
     setNotice(result.notice || "");
     setSurveys(result.surveys);
     setActive(0);
     setCreated(null);
     setDemoResult(false);
     setStep(result.surveys.length > 1 ? "pick" : "edit");
+  }
+
+  function openText(text: string, name: string) {
+    setError("");
+    applyParsed(parseSurveyText(text, { name }));
   }
 
   async function onFile(file: File) {
@@ -91,15 +123,25 @@ export function App() {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const result = await parseBytes(bytes, file.name, setStatus);
-      setNotice(result.notice || "");
-      setSurveys(result.surveys);
-      setActive(0);
-      setCreated(null);
-      setDemoResult(false);
-      setStep(result.surveys.length > 1 ? "pick" : "edit");
+      applyParsed(result);
       setStatus("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "파일을 읽지 못했어요.");
+      setStatus("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openSample(id: string) {
+    setError("");
+    setBusy(true);
+    setStatus("샘플을 불러오고 있어요");
+    try {
+      applyParsed(await loadSample(id));
+      setStatus("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "샘플을 불러오지 못했어요.");
       setStatus("");
     } finally {
       setBusy(false);
@@ -160,10 +202,19 @@ export function App() {
     }
   }
 
+  async function logout() {
+    const token = session?.token || "";
+    setSession(null);
+    setError("");
+    await signOut(token);
+    setStatus("로그아웃했어요");
+    setTimeout(() => setStatus(""), 1200);
+  }
+
   async function makeForm() {
     if (!survey || survey.imageOnly) return;
     setError("");
-    if (!session || session.missingDrive) {
+    if (!session?.token || session.missingDrive) {
       const fake: CreatedForm = {
         formId: "demo",
         responderUrl: "https://docs.google.com/forms/d/demo-survey/viewform",
@@ -191,6 +242,32 @@ export function App() {
     }
   }
 
+  function forgetHistory(row: HistoryEntry) {
+    const title = row.title.slice(0, 40);
+    if (!window.confirm(`「${title}」을 이 목록에서 지울까요? 드라이브의 설문지는 그대로 남아요.`)) return;
+    setHistory(removeHistory(row.id));
+  }
+
+  async function trashHistory(row: HistoryEntry) {
+    if (!session?.token) {
+      setError("드라이브 휴지통으로 옮기려면 먼저 로그인하세요.");
+      return;
+    }
+    const title = row.title.slice(0, 40);
+    if (!window.confirm(`「${title}」을 드라이브 휴지통으로 옮길까요? 휴지통에서 되돌릴 수 있고, 완전히 지우지는 않아요.`)) return;
+    setBusy(true);
+    setError("");
+    try {
+      await trashForm(session.token, row.id);
+      setHistory(removeHistory(row.id));
+      setStatus("휴지통으로 옮겼어요");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "옮기지 못했어요.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function copy(text: string) {
     await navigator.clipboard.writeText(text);
     setStatus("복사했어요");
@@ -199,48 +276,60 @@ export function App() {
 
   const count = useMemo(() => (survey ? questionCount(survey) : 0), [survey]);
   const placeholder = survey ? /200\s|○○|ㅇㅇ|○{2}/.test(`${survey.title} ${survey.description}`) : false;
+  const canCreate = !busy && count > 0 && !survey?.imageOnly;
 
   return (
-    <div className="app">
-      {updateTo ? (
-        <div className="banner" role="status">
-          <span>새 버전이 나왔어요</span>
-          <button
-            className="btn ghost"
-            onClick={() => {
-              navigator.serviceWorker?.getRegistration().then((reg) => reg?.waiting?.postMessage({ type: "SKIP_WAITING" }));
-              location.reload();
-            }}
-          >
-            업데이트
-          </button>
-        </div>
-      ) : null}
-      <header className="hd">
-        <div className="row" style={{ justifyContent: "space-between" }}>
-          <div>
-            <h1>구글설문지 자동완성</h1>
-            <p>한글 설문을 올리면 문항을 읽어, 내 구글 드라이브에 설문지를 만들어요.</p>
+    <div className={showDock ? "app has-dock" : "app"}>
+      <div className="chrome">
+        {updateTo ? (
+          <div className="banner" role="status">
+            <span>새 버전이 나왔어요</span>
+            <button
+              className="btn ghost"
+              onClick={() => {
+                navigator.serviceWorker?.getRegistration().then((reg) => reg?.waiting?.postMessage({ type: "SKIP_WAITING" }));
+                location.reload();
+              }}
+            >
+              업데이트
+            </button>
           </div>
-          {session ? (
-            <button className="btn ghost" onClick={() => login("consent")}>
-              {session.email || "다시 로그인"}
-            </button>
-          ) : (
-            <button className="btn ghost" onClick={() => login("")}>
-              구글 로그인
-            </button>
+        ) : null}
+        <header className="topbar">
+          <button className="brand" onClick={() => setStep("home")}>구글설문지 자동완성</button>
+          <Steps
+            step={step}
+            canEdit={surveys.length > 0}
+            onHome={() => setStep("home")}
+            onEdit={() => setStep(surveys.length > 1 ? "pick" : "edit")}
+            onDone={() => {
+              if (created) setStep("done");
+            }}
+          />
+          {session ? <Account session={session} onLogout={logout} /> : (
+            <button className="btn ghost login-btn" onClick={() => login("")}>구글 로그인</button>
           )}
-        </div>
-      </header>
+        </header>
+        {showDock ? (
+          <div className="dock dock-top">
+            <DockActions
+              step={step}
+              busy={busy}
+              canCreate={canCreate}
+              onAdd={addItem}
+              onHome={() => setStep("home")}
+              onEdit={() => setStep("edit")}
+              onCreate={makeForm}
+            />
+          </div>
+        ) : null}
+      </div>
       <main className="wrap">
         {session?.missingDrive ? (
           <div className="warn">
             드라이브 파일 권한이 없어요. 설문지는 선생님 드라이브에만 저장돼요.
             <div className="row" style={{ marginTop: 8 }}>
-              <button className="btn primary" onClick={() => login("consent")}>
-                다시 권한 주기
-              </button>
+              <button className="btn primary" onClick={() => login("consent")}>다시 권한 주기</button>
             </div>
           </div>
         ) : null}
@@ -257,7 +346,9 @@ export function App() {
             onPaste={() => openText(paste, "붙여넣기")}
             setPaste={setPaste}
             setShowPaste={setShowPaste}
-            onSample={() => openText(mealSample, "학교급식설문_학생용.txt")}
+            onSample={openSample}
+            onForget={forgetHistory}
+            onTrash={trashHistory}
           />
         ) : null}
 
@@ -278,36 +369,118 @@ export function App() {
         {step === "edit" && survey ? (
           <Editor
             survey={survey}
-            count={count}
             notice={notice}
             placeholder={placeholder}
             surveys={surveys}
             active={active}
-            busy={busy}
             onPick={(index) => setActive(index)}
             onTitle={(title) => patchSurvey({ ...survey, title })}
             onDescription={(description) => patchSurvey({ ...survey, description })}
             onItem={patchItem}
             onMove={moveItem}
             onRemove={removeItem}
-            onAdd={addItem}
-            onBack={() => setStep("home")}
-            onCreate={makeForm}
           />
         ) : null}
 
         {step === "done" && survey && created ? (
-          <Done
-            survey={survey}
-            created={created}
-            qr={qr}
-            demo={demoResult}
-            onCopy={copy}
-            onHome={() => setStep("home")}
-            onEdit={() => setStep("edit")}
-          />
+          <Done survey={survey} created={created} qr={qr} demo={demoResult} onCopy={copy} />
         ) : null}
       </main>
+      {showDock ? (
+        <div className="dock dock-bottom">
+          <DockActions
+            step={step}
+            busy={busy}
+            canCreate={canCreate}
+            onAdd={addItem}
+            onHome={() => setStep("home")}
+            onEdit={() => setStep("edit")}
+            onCreate={makeForm}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function Steps({
+  step,
+  canEdit,
+  onHome,
+  onEdit,
+  onDone,
+}: {
+  step: Step;
+  canEdit: boolean;
+  onHome: () => void;
+  onEdit: () => void;
+  onDone: () => void;
+}) {
+  const stage = stageOf(step);
+  const items = [
+    { label: "올리기", on: stage === 0, enabled: true, go: onHome },
+    { label: "편집", on: stage === 1, enabled: canEdit, go: onEdit },
+    { label: "만들기", on: stage === 2, enabled: step === "done", go: onDone },
+  ];
+  return (
+    <ol className="steps" aria-label="진행 단계">
+      {items.map((item, index) => (
+        <li key={item.label}>
+          {index > 0 ? <span className="step-arrow" aria-hidden="true">→</span> : null}
+          <button className={item.on ? "step-btn on" : "step-btn"} aria-current={item.on ? "step" : undefined} disabled={!item.enabled} onClick={item.go}>
+            {item.label}
+          </button>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Account({ session, onLogout }: { session: Session; onLogout: () => void }) {
+  const [broken, setBroken] = useState(false);
+  const label = session.name || session.email || "로그인됨";
+  const initial = label.slice(0, 1);
+  return (
+    <div className="who">
+      {session.picture && !broken ? (
+        <img className="avatar" src={session.picture} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} />
+      ) : (
+        <span className="avatar fallback" aria-hidden="true">{initial}</span>
+      )}
+      <span className="who-text">
+        <strong>{label}</strong>
+        {session.email ? <span>{session.email}</span> : null}
+      </span>
+      <button className="btn ghost" onClick={onLogout}>로그아웃</button>
+    </div>
+  );
+}
+
+function DockActions({
+  step,
+  busy,
+  canCreate,
+  onAdd,
+  onHome,
+  onEdit,
+  onCreate,
+}: {
+  step: Step;
+  busy: boolean;
+  canCreate: boolean;
+  onAdd: () => void;
+  onHome: () => void;
+  onEdit: () => void;
+  onCreate: () => void;
+}) {
+  return (
+    <div className="dock-inner">
+      {step === "edit" ? <button className="btn" onClick={onAdd}>문항 추가</button> : null}
+      {step === "done" ? <button className="btn" onClick={onEdit}>문항으로</button> : null}
+      <button className="btn" onClick={onHome}>{step === "done" ? "다른 설문" : "다시 올리기"}</button>
+      {step === "edit" ? (
+        <button className="btn hot" disabled={!canCreate || busy} onClick={onCreate}>만들기</button>
+      ) : null}
     </div>
   );
 }
@@ -322,6 +495,8 @@ function Home({
   setPaste,
   setShowPaste,
   onSample,
+  onForget,
+  onTrash,
 }: {
   busy: boolean;
   showPaste: boolean;
@@ -331,12 +506,16 @@ function Home({
   onPaste: () => void;
   setPaste: (value: string) => void;
   setShowPaste: (value: boolean) => void;
-  onSample: () => void;
+  onSample: (id: string) => void;
+  onForget: (row: HistoryEntry) => void;
+  onTrash: (row: HistoryEntry) => void;
 }) {
   const [over, setOver] = useState(false);
+  const [showSamples, setShowSamples] = useState(false);
   return (
     <>
       <section className="card">
+        <p className="muted">한글 설문을 올리면 문항을 읽어, 내 드라이브에 설문지를 만들어요.</p>
         <div
           className={over ? "drop over" : "drop"}
           onDragOver={(event) => {
@@ -366,14 +545,23 @@ function Home({
                 }}
               />
             </label>
-            <button className="btn" onClick={() => setShowPaste(!showPaste)}>
-              텍스트 붙여넣기
-            </button>
-            <button className="btn" onClick={onSample} disabled={busy}>
+            <button className="btn" onClick={() => setShowPaste(!showPaste)}>텍스트 붙여넣기</button>
+            <button className="btn" aria-expanded={showSamples} onClick={() => setShowSamples((open) => !open)} disabled={busy}>
               샘플 설문 불러오기
             </button>
           </div>
         </div>
+        {showSamples ? (
+          <div className="samples">
+            {SAMPLES.map((sample) => (
+              <button key={sample.id} className="sample" disabled={busy} onClick={() => onSample(sample.id)}>
+                <strong>{sample.title}</strong>
+                <span className="muted">{sample.description}</span>
+                <span className="tiny">{sample.surveys > 1 ? `설문 ${sample.surveys}개 · ` : ""}문항 {sample.count}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
         {showPaste ? (
           <div style={{ marginTop: 12 }}>
             <textarea value={paste} onChange={(event) => setPaste(event.target.value)} placeholder="한글에서 복사한 설문 본문을 붙여 넣으세요." />
@@ -385,12 +573,19 @@ function Home({
       </section>
       <section className="card">
         <h2>이 브라우저에서 만든 설문</h2>
+        <p className="muted">목록에서 지우기는 이 화면의 기록만 지워요. 휴지통으로 옮기면 드라이브에서 되돌릴 수 있어요.</p>
         {history.length === 0 ? <p className="muted">아직 만든 설문이 없어요. 로그인 뒤 만들면 여기에 링크가 남아요.</p> : null}
         <div className="history">
           {history.map((row) => (
-            <div key={row.id}>
-              <a href={row.responderUrl} target="_blank" rel="noreferrer">{row.title}</a>
-              <div className="tiny">{new Date(row.at).toLocaleString("ko-KR")}</div>
+            <div key={row.id} className="history-row">
+              <div>
+                <a href={row.responderUrl} target="_blank" rel="noreferrer">{row.title}</a>
+                <div className="tiny">{new Date(row.at).toLocaleString("ko-KR")}</div>
+              </div>
+              <div className="row">
+                <button className="btn" onClick={() => onForget(row)}>목록에서 지우기</button>
+                <button className="btn" onClick={() => onTrash(row)}>드라이브 휴지통으로 이동</button>
+              </div>
             </div>
           ))}
         </div>
@@ -425,32 +620,26 @@ function LineList({ name, lines, onChange }: { name: string; lines: string[]; on
           </button>
         </div>
       ))}
-      <button type="button" className="btn" onClick={() => onChange([...lines, ""])}>
-        {name} 추가
-      </button>
+      <button type="button" className="btn" onClick={() => onChange([...lines, ""])}>{name} 추가</button>
     </div>
   );
 }
 
 function Editor(props: {
   survey: Survey;
-  count: number;
   notice: string;
   placeholder: boolean;
   surveys: Survey[];
   active: number;
-  busy: boolean;
   onPick: (index: number) => void;
   onTitle: (title: string) => void;
   onDescription: (description: string) => void;
   onItem: (id: string, change: Partial<Item>) => void;
   onMove: (id: string, dir: -1 | 1) => void;
   onRemove: (id: string) => void;
-  onAdd: () => void;
-  onBack: () => void;
-  onCreate: () => void;
 }) {
   const { survey } = props;
+  const total = itemCount([survey]);
   return (
     <>
       {props.surveys.length > 1 ? (
@@ -470,7 +659,7 @@ function Editor(props: {
         <input id="survey-title" value={survey.title} onChange={(event) => props.onTitle(event.target.value)} />
         <label className="tiny" htmlFor="survey-desc">설명</label>
         <textarea id="survey-desc" value={survey.description} onChange={(event) => props.onDescription(event.target.value)} />
-        <p className="muted">문항 {props.survey.sections.reduce((n, section) => n + section.items.length, 0)}개. 유형과 보기, 필수 여부를 고친 뒤 구글 설문으로 만들어요.</p>
+        <p className="muted">문항 {total}개. 유형과 보기, 필수 여부를 고친 뒤 위나 아래의 만들기로 구글 설문을 만들어요.</p>
       </section>
       {survey.sections.map((section) => (
         <section key={section.id} className="card" style={{ display: "grid", gap: 10 }}>
@@ -520,13 +709,6 @@ function Editor(props: {
           ))}
         </section>
       ))}
-      <div className="row">
-        <button className="btn" onClick={props.onAdd}>문항 추가</button>
-        <button className="btn" onClick={props.onBack}>처음으로</button>
-        <button className="btn hot" disabled={props.busy || props.count === 0 || !!survey.imageOnly} onClick={props.onCreate}>
-          구글 설문 만들기
-        </button>
-      </div>
     </>
   );
 }
@@ -537,16 +719,12 @@ function Done({
   qr,
   demo,
   onCopy,
-  onHome,
-  onEdit,
 }: {
   survey: Survey;
   created: CreatedForm;
   qr: string;
   demo: boolean;
   onCopy: (text: string) => void;
-  onHome: () => void;
-  onEdit: () => void;
 }) {
   return (
     <section className="card split">
@@ -564,10 +742,6 @@ function Done({
           <label className="tiny">편집 링크</label>
           <input readOnly value={created.editUrl} />
           <button className="btn" onClick={() => onCopy(created.editUrl)}>편집 링크 복사</button>
-        </div>
-        <div className="row" style={{ marginTop: 12 }}>
-          <button className="btn" onClick={onEdit}>문항으로 돌아가기</button>
-          <button className="btn primary" onClick={onHome}>다른 설문 만들기</button>
         </div>
       </div>
       <div>

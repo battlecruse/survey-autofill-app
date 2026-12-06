@@ -1,4 +1,4 @@
-const CACHE = "survey-autofill-v1";
+const CACHE = "survey-autofill-v2";
 
 self.addEventListener("install", () => {
   self.skipWaiting();

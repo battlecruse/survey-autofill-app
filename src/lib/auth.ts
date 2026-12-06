@@ -29,6 +29,7 @@ type GoogleAccounts = {
       error_callback?: (err: { type?: string }) => void;
     }) => TokenClient;
     hasGrantedAllScopes: (token: TokenResponse, ...scopes: string[]) => boolean;
+    revoke: (token: string, done: (response: { successful?: boolean; error?: string }) => void) => void;
   };
 };
 
@@ -65,7 +66,46 @@ function loadGis(): Promise<void> {
   return scriptPromise;
 }
 
-export type Session = { token: string; email: string; scope: string; missingDrive: boolean };
+export type Session = {
+  token: string;
+  email: string;
+  name: string;
+  picture: string;
+  scope: string;
+  missingDrive: boolean;
+};
+
+const STORED_TOKEN_KEYS = ["survey-autofill.token.v1", "survey-autofill.session.v1"];
+
+export function clearStoredAuth() {
+  for (const store of [globalThis.localStorage, globalThis.sessionStorage]) {
+    if (!store) continue;
+    try {
+      for (const key of STORED_TOKEN_KEYS) store.removeItem(key);
+    } catch {
+      /* 사생활 보호 모드에서는 저장소가 막혀 있을 수 있다. */
+    }
+  }
+}
+
+export async function signOut(token: string): Promise<void> {
+  clearStoredAuth();
+  if (!token) return;
+  try {
+    await loadGis();
+  } catch {
+    return;
+  }
+  const revoke = window.google?.accounts?.oauth2?.revoke;
+  if (!revoke) return;
+  await new Promise<void>((resolve) => {
+    try {
+      revoke(token, () => resolve());
+    } catch {
+      resolve();
+    }
+  });
+}
 
 export async function signIn(prompt: "consent" | "" = ""): Promise<Session> {
   const id = clientId();
@@ -92,13 +132,20 @@ export async function signIn(prompt: "consent" | "" = ""): Promise<Session> {
       ? !oauth.hasGrantedAllScopes(token, DRIVE_FILE_SCOPE)
       : scopeStatus(granted) === "missing";
   let email = "";
+  let name = "";
+  let picture = "";
   try {
     const me = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
       headers: { Authorization: `Bearer ${token.access_token}` },
     });
-    if (me.ok) email = ((await me.json()) as { email?: string }).email || "";
+    if (me.ok) {
+      const profile = (await me.json()) as { email?: string; name?: string; picture?: string };
+      email = profile.email || "";
+      name = profile.name || "";
+      picture = profile.picture || "";
+    }
   } catch {
     email = "";
   }
-  return { token: token.access_token || "", email, scope: granted, missingDrive: missing };
+  return { token: token.access_token || "", email, name, picture, scope: granted, missingDrive: missing };
 }

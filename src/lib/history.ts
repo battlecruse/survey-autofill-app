@@ -23,3 +23,9 @@ export function saveHistory(entry: HistoryEntry) {
   localStorage.setItem(KEY, JSON.stringify(next));
   return next;
 }
+
+export function removeHistory(id: string) {
+  const next = loadHistory().filter((row) => row.id !== id);
+  localStorage.setItem(KEY, JSON.stringify(next));
+  return next;
+}

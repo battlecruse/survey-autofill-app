@@ -147,3 +147,12 @@ export async function createGoogleForm(token: string, survey: Survey): Promise<C
     editUrl: `https://docs.google.com/forms/d/${formId}/edit`,
   };
 }
+
+export async function trashForm(token: string, fileId: string): Promise<void> {
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ trashed: true }),
+  });
+  if (!res.ok) throw new Error("드라이브 휴지통으로 옮기지 못했어요. 이 앱이 만든 설문만 옮길 수 있어요.");
+}
