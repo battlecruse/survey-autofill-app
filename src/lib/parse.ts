@@ -14,6 +14,34 @@ function isScaleCell(cell: string): boolean {
 let seq = 0;
 const nid = (p: string) => `${p}${++seq}`;
 
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\u00A0",
+};
+
+function codePointChar(value: number): string {
+  if (!Number.isInteger(value) || value < 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return "";
+  return String.fromCodePoint(value);
+}
+
+/** 숫자·이름 엔티티를 더 이상 바뀌지 않을 때까지 푼 뒤, 가운뎃점 리더(U+2024)를 '·'로 바꿉니다. */
+export function decodeTextEntities(input: string): string {
+  let text = input;
+  for (let pass = 0; pass < 6; pass++) {
+    const next = text
+      .replace(/&#x([0-9a-fA-F]+);/gi, (_, hex: string) => codePointChar(Number.parseInt(hex, 16)))
+      .replace(/&#(\d+);/g, (_, dec: string) => codePointChar(Number(dec)))
+      .replace(/&([a-zA-Z]+);/g, (all, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? all);
+    if (next === text) break;
+    text = next;
+  }
+  return text.replace(/\u2024/g, "·");
+}
+
 export function questionCount(survey: Survey): number {
   let n = 0;
   for (const section of survey.sections) {
@@ -216,7 +244,7 @@ function splitMdRow(row: string): string[] {
 }
 
 function collapseCell(s: string): string {
-  let t = s.replace(/<br\s*\/?>/gi, " ").replace(/\u00ad/g, "").replace(/\s+/g, " ").trim();
+  let t = decodeTextEntities(s).replace(/<br\s*\/?>/gi, " ").replace(/\u00ad/g, "").replace(/\s+/g, " ").trim();
   t = t.replace(/^[_＿□☐○●▣]+/, "").trim();
   if (t.includes("/")) {
     const tokens = t.split(/[\s/]+/).filter(Boolean);
@@ -228,7 +256,7 @@ function collapseCell(s: string): string {
 }
 
 function tidy(s: string): string {
-  const flat = s
+  const flat = decodeTextEntities(s)
     .replace(/<br\s*\/?>/gi, " ")
     .replace(/[ \t]+/g, " ")
     .replace(/\s*\n\s*/g, " ")
@@ -457,6 +485,27 @@ function finishSurvey(survey: Survey, desc: string[]): Survey {
   survey.description = desc.join("\n\n").replace(/\s+\n/g, "\n").trim();
   survey.sections = survey.sections.filter((s, i) => s.items.length || s.title || i === 0);
   if (!survey.sections.length) survey.sections.push({ id: nid("sec"), title: null, items: [] });
+  return sanitizeSurvey(survey);
+}
+
+function sanitizeSurvey(survey: Survey): Survey {
+  const text = (value: string) => decodeTextEntities(value);
+  survey.title = text(survey.title);
+  if (survey.suggestedTitle) survey.suggestedTitle = text(survey.suggestedTitle);
+  survey.description = text(survey.description);
+  if (survey.notice) survey.notice = text(survey.notice);
+  for (const section of survey.sections) {
+    if (section.title) section.title = text(section.title);
+    if (section.description) section.description = text(section.description);
+    for (const item of section.items) {
+      item.title = text(item.title);
+      if (item.description) item.description = text(item.description);
+      if (item.options) item.options = item.options.map(text);
+      if (item.rows) item.rows = item.rows.map(text);
+      if (item.columns) item.columns = item.columns.map(text);
+      if (item.showIf) item.showIf = { q: item.showIf.q, option: text(item.showIf.option) };
+    }
+  }
   return survey;
 }
 
@@ -1057,12 +1106,5 @@ function attrsOf(s: string): Record<string, string> {
 }
 
 function decodeXml(s: string): string {
-  return s
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, "&")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)));
+  return decodeTextEntities(s);
 }

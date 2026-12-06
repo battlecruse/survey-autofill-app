@@ -53,7 +53,8 @@ export async function parseHwp(bytes: Uint8Array, onStatus?: (msg: string) => vo
   const { HwpDocument } = await import("@rhwp/core");
   const doc = new HwpDocument(bytes);
   try {
-    const text = textFrom(doc.getTextFileText());
+    const unicode = typeof doc.getTextFileUnicode === "function" ? doc.getTextFileUnicode() : "";
+    const text = textFrom(unicode.trim() ? unicode : doc.getTextFileText());
     return parseSurveyText(text);
   } finally {
     doc.free();

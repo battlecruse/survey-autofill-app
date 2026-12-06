@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { parseHwpxXml, parseSurveyText, questionCount } from "../src/lib/parse.ts";
+import { decodeTextEntities, parseHwpxXml, parseSurveyText, questionCount } from "../src/lib/parse.ts";
 import type { Item, Survey } from "../src/lib/types.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -131,6 +131,41 @@ test("배치기관 golden grids and fields", () => {
   assert.ok(items.some((it) => it.type === "SHORT_TEXT" && it.title === "ID"));
   assert.ok(survey.sections.some((s) => (s.title || "").startsWith("Ⅰ")));
   assert.ok(survey.sections.some((s) => (s.title || "").includes("배치기관")));
+});
+
+test("numeric and named entities decode on titles, descriptions, and options", () => {
+  const raw = [
+    "설문지(학부모용)",
+    "의견을 조사&#8228; 분석하여 &amp;#8228; &amp;lt;학교&amp;gt;&nbsp;입니다",
+    "1. 지역을 고르세요",
+    "① 읍&#x2024;면 ② 시&amp;군",
+  ].join("\n");
+  const survey = parseSurveyText(raw).surveys[0];
+  assert.match(survey.description, /조사· 분석하여 · <학교>/);
+  assert.equal(survey.description.includes("\u00A0"), true);
+  const choice = itemsOf(survey).find((item) => item.title.startsWith("1."));
+  assert.deepEqual(choice?.options, ["읍·면", "시&군"]);
+  assert.equal(decodeTextEntities("&amp;amp;#8228;"), "·");
+});
+
+test("the 2024 parent description shows a middle dot, not a character reference", () => {
+  const raw = readFileSync(path.join(extracted, "2024학교교육과정설문_학부모용.md"), "utf8");
+  const survey = parseSurveyText(raw).surveys[0];
+  assert.match(survey.description, /의견을 조사· 분석하여/);
+  assert.equal(survey.description.includes("\u2024"), false);
+  assert.equal(survey.description.includes("&#"), false);
+});
+
+test("16 fixtures keep no HTML entities or one-dot leaders", () => {
+  const leftover = /&#\d|&#x|&amp;|&lt;|&gt;|&quot;|&nbsp;|&apos;|\u2024/i;
+  const files = readdirSync(extracted).filter((file) => file.endsWith(".txt") || file.endsWith(".md"));
+  assert.equal(files.length, 16);
+  for (const file of files) {
+    const raw = readFileSync(path.join(extracted, file), "utf8");
+    const result = parseSurveyText(raw, { name: file });
+    const rendered = JSON.stringify(result);
+    assert.equal(leftover.test(rendered), false, file);
+  }
 });
 
 test("hwpx xml becomes questions", () => {
