@@ -87,6 +87,35 @@ test("HWPX 표 칸을 읽어 배치기관 그리드를 만든다", async () => {
   assert.match(parsed.surveys[0].title, /배치기관/);
   assert.equal(gridsOf(itemsOf(parsed.surveys)).length, 4);
   assert.ok(!JSON.stringify(parsed.surveys).includes("Clickhere"));
+  const gold = JSON.parse(readFileSync(path.join(goldDir, "장애인일자리종합평가설문_배치기관담당자용.json"), "utf8"));
+  assert.deepEqual(
+    parsed.surveys[0].sections.map((section) => section.title),
+    (gold.sections as { title: string }[]).map((section) => section.title),
+  );
+  const biz = itemsOf(parsed.surveys).find((item) => item.title === "사업유형");
+  assert.ok(biz?.options?.includes("복지일자리(참여헝)"));
+});
+
+test("수행기관 6번 행은 슬래시를 유지하고, 응답 문항만 필수다", async () => {
+  const bytes = readFileSync(path.join(root, "fixtures/qa/hwpx/장애인일자리종합평가설문_수행기관담당자용.hwpx"));
+  const parsed = await parseBytes(bytes, "장애인일자리종합평가설문_수행기관담당자용.hwpx");
+  const items = itemsOf(parsed.surveys);
+  const grid = items.find((item) => item.title.startsWith("6."));
+  assert.ok(grid?.rows?.some((row) => row.includes("직업상담/취업알선서비스")));
+  assert.ok(grid?.rows?.some((row) => row.includes("교육/훈련")));
+  assert.equal(grid?.required, true);
+  const kedi = itemsOf(parseRaw("방과후활동설문_학부모용_KEDI"));
+  const cost = kedi.find((item) => item.title.startsWith("5-1."));
+  const gold = JSON.parse(readFileSync(path.join(goldDir, "방과후활동설문_학부모용_KEDI.json"), "utf8"));
+  const want = (gold.sections as { items: Item[] }[]).flatMap((section) => section.items).find((item) => item.title.startsWith("5-1."));
+  assert.equal(cost?.title, want?.title);
+  assert.equal(cost?.required, true);
+  const reason = kedi.find((item) => item.title.startsWith("7-2."));
+  assert.equal(reason?.required, false);
+  for (const item of [...items, ...kedi]) {
+    const open = item.type === "TEXT" || item.type === "PARAGRAPH_TEXT" || !!item.showIf || /^기타(?:\s*[:：].*)?$/.test(item.title.replace(/^\d+(?:\s*[-–]\s*\d+)?\s*[.．]\s*/, ""));
+    assert.equal(item.required, !open, item.title);
+  }
 });
 
 function normText(value: string): string {

@@ -399,6 +399,39 @@ function Home({
   );
 }
 
+function LineList({ name, lines, onChange }: { name: string; lines: string[]; onChange: (next: string[]) => void }) {
+  return (
+    <div className="line-list">
+      <p className="tiny">{name}</p>
+      {lines.map((line, index) => (
+        <div className="line-edit" key={`${name}-${index}`}>
+          <input
+            type="text"
+            aria-label={`${name} ${index + 1}`}
+            value={line}
+            onChange={(event) => {
+              const next = lines.slice();
+              next[index] = event.target.value;
+              onChange(next);
+            }}
+          />
+          <button
+            type="button"
+            className="btn"
+            aria-label={`${name} ${index + 1} 삭제`}
+            onClick={() => onChange(lines.filter((_, at) => at !== index))}
+          >
+            삭제
+          </button>
+        </div>
+      ))}
+      <button type="button" className="btn" onClick={() => onChange([...lines, ""])}>
+        {name} 추가
+      </button>
+    </div>
+  );
+}
+
 function Editor(props: {
   survey: Survey;
   count: number;
@@ -464,7 +497,18 @@ function Editor(props: {
                   aria-label="보기"
                 />
               ) : null}
-              {item.rows?.length ? <p className="tiny">행 {item.rows.length} · 열 {(item.columns || []).join(" / ")}</p> : null}
+              {item.rows?.length || item.columns?.length ? (
+                <details className="grid-fold">
+                  <summary>
+                    행 {item.rows?.length || 0} · 열 {item.columns?.length || 0}
+                    <span className="tiny"> 펼쳐서 고치기</span>
+                  </summary>
+                  <div className="grid-body">
+                    <LineList name="행" lines={item.rows || []} onChange={(rows) => props.onItem(item.id, { rows })} />
+                    <LineList name="열" lines={item.columns || []} onChange={(columns) => props.onItem(item.id, { columns })} />
+                  </div>
+                </details>
+              ) : null}
               {item.hasOther ? <span className="badge">기타 입력</span> : null}
               {item.maxChoices ? <span className="badge">최대 {item.maxChoices}개</span> : null}
               <div className="row">

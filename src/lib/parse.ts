@@ -329,7 +329,6 @@ function collapseCell(s: string): string {
     const tokens = t.split(/[\s/]+/).filter(Boolean);
     const singles = tokens.filter((x) => x.length === 1).length;
     if (tokens.length >= 3 && singles >= tokens.length * 0.7) return tokens.join("");
-    t = t.replace(/\s*\/\s*/g, " ").replace(/\s+/g, " ").trim();
   }
   return t;
 }
@@ -802,9 +801,18 @@ function sanitizeSurvey(survey: Survey): Survey {
       if (item.rows) item.rows = item.rows.map(text);
       if (item.columns) item.columns = item.columns.map(text);
       if (item.showIf) item.showIf = { q: item.showIf.q, option: text(item.showIf.option) };
+      item.required = defaultRequired(item);
     }
   }
   return survey;
+}
+
+function defaultRequired(item: Item): boolean {
+  if (item.type === "TEXT" || item.type === "PARAGRAPH_TEXT") return false;
+  if (item.showIf) return false;
+  const bare = item.title.replace(/^\d+(?:\s*[-–]\s*\d+)?\s*[.．]\s*/, "").trim();
+  if (/^기타(?:\s*[:：].*)?$/.test(bare)) return false;
+  return true;
 }
 
 function looksLikeTitle(block: Block & { kind: "p" }): boolean {

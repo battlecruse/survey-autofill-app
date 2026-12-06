@@ -51,6 +51,8 @@ textarea, input[type="text"], select {
 textarea { min-height: 120px; resize: vertical; }
 .q { border: 1px solid var(--line); border-radius: 16px; padding: 12px; display: grid; gap: 8px; background: #fff; }
 .q head, .qtop { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.qtop select { width: auto; flex: 1; min-width: 0; }
+.qtop .tiny { white-space: nowrap; flex: none; }
 .badge { font-size: 12px; font-weight: 800; color: var(--brand); background: #eef1ff; border-radius: 999px; padding: 4px 8px; }
 .sec { margin: 8px 0 0; font-size: 15px; }
 .warn { background: #fff6e8; border: 1px solid #f3d7a6; color: #8a5a10; border-radius: 14px; padding: 12px; }
@@ -69,6 +71,16 @@ textarea { min-height: 120px; resize: vertical; }
 .chip { border-radius: 999px; border: 1px solid var(--line); background: #fff; padding: 8px 12px; white-space: nowrap; }
 .chip.on { background: #1e2a5e; color: #fff; border-color: #1e2a5e; }
 .tiny { font-size: 12px; color: var(--muted); }
+.grid-fold { border: 1px solid var(--line); border-radius: 12px; background: #f8f9ff; }
+.grid-fold summary {
+  cursor: pointer; padding: 10px 12px; font-size: 13px; font-weight: 700; line-height: 1.4;
+}
+.grid-fold summary .tiny { font-weight: 500; margin-left: 4px; }
+.grid-body { display: grid; gap: 12px; padding: 0 12px 12px; }
+.line-list { display: grid; gap: 6px; }
+.line-edit { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.line-edit input { min-height: 44px; min-width: 0; }
+.line-edit .btn, .line-list > .btn { min-height: 44px; }
 @media (min-width: 900px) {
   .hd h1 { font-size: 28px; }
   .split { display: grid; grid-template-columns: 1.2fr .8fr; gap: 12px; align-items: start; }
