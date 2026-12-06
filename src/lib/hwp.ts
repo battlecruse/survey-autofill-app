@@ -103,15 +103,21 @@ function textFrom(raw: string): string {
   return raw;
 }
 
-export async function parseHwp(bytes: Uint8Array, onStatus?: (msg: string) => void): Promise<ParseResult> {
+export async function parseHwp(
+  bytes: Uint8Array,
+  nameOrStatus?: string | ((msg: string) => void),
+  onStatus?: (msg: string) => void,
+): Promise<ParseResult> {
+  const name = typeof nameOrStatus === "string" ? nameOrStatus : "";
+  const status = typeof nameOrStatus === "function" ? nameOrStatus : onStatus;
   await loadCore();
-  onStatus?.("한글 문서에서 문항을 찾고 있어요");
+  status?.("한글 문서에서 문항을 찾고 있어요");
   const { HwpDocument } = await import("@rhwp/core");
   const doc = new HwpDocument(bytes);
   try {
     const unicode = typeof doc.getTextFileUnicode === "function" ? doc.getTextFileUnicode() : "";
     const text = withSectionHeadings(doc, textFrom(unicode.trim() ? unicode : doc.getTextFileText()));
-    return parseSurveyText(text);
+    return parseSurveyText(text, { name, bytes: bytes.length });
   } finally {
     doc.free();
   }

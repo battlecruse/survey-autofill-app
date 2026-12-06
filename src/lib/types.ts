@@ -9,7 +9,7 @@ export type ItemType =
   | "CHECKBOX_GRID"
   | "TEXT";
 
-export type ShowIf = { q: number; option: string };
+export type ShowIf = { q: number | string; option: string };
 
 export type Item = {
   id: string;

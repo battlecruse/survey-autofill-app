@@ -21,15 +21,17 @@ export async function parseBytes(bytes: Uint8Array, name: string, onStatus?: (ms
   if (kind === "hwpx") {
     onStatus?.("HWPX 압축을 풀고 있어요");
     const zip = await JSZip.loadAsync(bytes);
-    const entry = zip.file(/Contents\/section0\.xml$/i)[0];
-    if (!entry) throw new Error("HWPX 안에서 본문(section0.xml)을 찾지 못했어요.");
-    const xml = await entry.async("string");
-    return parseHwpxXml(xml);
+    const entries = zip.file(/Contents\/section\d+\.xml$/i);
+    if (!entries.length) throw new Error("HWPX 안에서 본문(section0.xml)을 찾지 못했어요.");
+    entries.sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
+    const xmls: string[] = [];
+    for (const entry of entries) xmls.push(await entry.async("string"));
+    return parseHwpxXml(xmls.join("\n"));
   }
   if (kind === "hwp5" || kind === "hwp3") {
     onStatus?.("한글 읽기 도구를 불러오는 중이에요. 처음에는 조금 걸려요.");
     const { parseHwp } = await import("./hwp");
-    return parseHwp(bytes, onStatus);
+    return parseHwp(bytes, name, onStatus);
   }
   const asText = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
   if (name.match(/\.(txt|md)$/i) || asText.includes("설문")) return parseSurveyText(asText, { name });
