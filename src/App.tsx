@@ -437,7 +437,7 @@ function Editor(props: {
         <input id="survey-title" value={survey.title} onChange={(event) => props.onTitle(event.target.value)} />
         <label className="tiny" htmlFor="survey-desc">설명</label>
         <textarea id="survey-desc" value={survey.description} onChange={(event) => props.onDescription(event.target.value)} />
-        <p className="muted">문항 {props.count}개. 유형과 보기, 필수 여부를 고친 뒤 구글 설문으로 만들어요.</p>
+        <p className="muted">문항 {props.survey.sections.reduce((n, section) => n + section.items.length, 0)}개. 유형과 보기, 필수 여부를 고친 뒤 구글 설문으로 만들어요.</p>
       </section>
       {survey.sections.map((section) => (
         <section key={section.id} className="card" style={{ display: "grid", gap: 10 }}>

@@ -1,7 +1,7 @@
 import type { Block, Item, ItemType, ParseResult, Section, Survey } from "./types";
 
 const CIRCLED =
-  "⓪①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳❶❷❸❹❺❻❼❽❾❿⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽⑾⑿⒀⒁⒂⒃⒄⒅⒆⒇➀➁➂➃➄➅➆➇➈➉";
+  "⓪①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳❶❷❸❹❺❻❼❽❾❿⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽⑾⑿⒀⒁⒂⒃⒄⒅⒆⒇➀➁➂➃➄➅➆➇➈➉➊➋➌➍➎➏➐➑➒➓";
 const CIRCLED_RE = new RegExp(`[${CIRCLED}]`, "u");
 const CIRCLED_SPLIT = new RegExp(`([${CIRCLED}])`, "u");
 
@@ -209,7 +209,7 @@ function textToBlocks(text: string): Block[] {
       i++;
       continue;
     }
-    if (isSurveyTitle(tidy(line))) {
+    if (/^\s*\d{1,2}\s*$/.test(line) || isSurveyTitle(tidy(line))) {
       pushP(line);
       i++;
       continue;
@@ -224,7 +224,8 @@ function textToBlocks(text: string): Block[] {
       !/^#{1,6}\s/.test(lines[i]) &&
       !/^\s*>/.test(lines[i]) &&
       !/^\[table:/.test(lines[i]) &&
-      !isHardBreak(lines[i])
+      !isHardBreak(lines[i]) &&
+      !isSoftBreak(lines[i])
     ) {
       buf.push(lines[i]);
       i++;
@@ -235,7 +236,16 @@ function textToBlocks(text: string): Block[] {
 }
 
 function isHardBreak(line: string): boolean {
-  return /^\s*\d{1,3}\s*[.]\s*\S/.test(line) || /^\s*◈/.test(line) || /^\s*♣/.test(line);
+  return /^\s*\d{1,3}\s*[.]\s*\S/.test(line) || /^\s*◈/.test(line) || /^\s*♣/.test(line) || /^\s*\d{1,2}\s*$/.test(line);
+}
+
+function isSoftBreak(line: string): boolean {
+  const t = line.trim();
+  if (!t) return false;
+  if (isOptionLine(t) || /^[◉◎※【]/.test(t) || /^[-–•]\s/.test(t)) return true;
+  if (/^\d{4}\s*[.년]\s*\d{1,2}/.test(t)) return true;
+  const tokens = t.split(/\s+/);
+  return tokens.length >= 5 && tokens.every((token) => token.length === 1 && /[가-힣]/.test(token));
 }
 
 function splitMdRow(row: string): string[] {
@@ -263,7 +273,7 @@ function tidy(s: string): string {
     .replace(/^#+\s*/, "")
     .trim();
   const tokens = flat.split(" ");
-  if (tokens.length >= 3 && tokens.length <= 8 && tokens.every((token) => token.length === 1 && /[가-힣]/.test(token))) {
+  if (tokens.length >= 3 && tokens.length <= 4 && tokens.every((token) => token.length === 1 && /[가-힣]/.test(token))) {
     return tokens.join("");
   }
   return flat;
@@ -290,13 +300,16 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
   };
   const flushPending = () => {
     if (!pending) return;
+    const follow = pendingFollow;
+    pendingFollow = "";
+    const extra = follow ? followupItem(follow, pending) : null;
     finalizeChoice(pending);
     if (pending.showIf?.q) refineShowIf(pending, section);
-    else if (/이유/.test(pending.title)) linkReason(pending, section);
+    else if (/이유/.test(pending.title) && !pending.showIf) linkReason(pending, section);
     section.items.push(pending);
-    if (pendingFollow) {
-      attachFollowup(pendingFollow, pending, section);
-      pendingFollow = "";
+    if (extra) {
+      if (extra.showIf) refineShowIf(extra, section);
+      section.items.push(extra);
     }
     pending = null;
   };
@@ -391,13 +404,19 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
         continue;
       }
 
+      if (isBlankSlot(block.text)) continue;
+
       if (/^♣/.test(block.text) && pending) {
-        attachFollowup(block.text, pending, section);
+        pendingFollow = block.text;
         continue;
       }
       if (/^♣/.test(block.text) && section.items.length) {
-        const prev = section.items[section.items.length - 1];
-        attachFollowup(block.text, prev, section);
+        const prev = [...section.items].reverse().find((it) => it.type === "RADIO" || it.type === "CHECKBOX") || section.items[section.items.length - 1];
+        const extra = followupItem(block.text, prev);
+        if (extra) {
+          if (extra.showIf) refineShowIf(extra, section);
+          section.items.push(extra);
+        }
         continue;
       }
 
@@ -406,20 +425,29 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
         if (pending.type === "PARAGRAPH_TEXT" || pending.type === "SHORT_TEXT") pending.type = "RADIO";
         continue;
       }
+      if (/^【/.test(block.text) || /^2023학년도 학교 행사/.test(block.text)) {
+        flushPending();
+        flushText();
+        textBuf = makeItem("TEXT", block.text, false);
+        started = true;
+        continue;
+      }
       if (pending && /^[◉◎]/.test(block.text) && pending.type === "PARAGRAPH_TEXT") {
         pending.description = [pending.description, block.text].filter(Boolean).join("\n");
         continue;
       }
-      if (pending && !hasMarkers(block.text) && block.text.length < 180 && !/^[◉◎●■]/.test(block.text)) {
+      if (pending && !hasMarkers(block.text) && block.text.length < 180 && !/^[◉◎●■※【]/.test(block.text)) {
         if (/이유|적어|기술|바랍니다|써\s*주/.test(block.text) && !pending.options?.length) {
           pending.description = [pending.description, block.text].filter(Boolean).join(" ");
-        } else if (!pending.options?.length) {
-          pending.title = `${pending.title} ${block.text}`.trim();
+          continue;
         }
-        continue;
+        if (!pending.options?.length && !/^\d{1,2}$/.test(block.text)) {
+          pending.title = `${pending.title} ${block.text}`.trim();
+          continue;
+        }
       }
 
-      if (/^[◉◎]/.test(block.text) || (textBuf && /^[-–•]/.test(block.text))) {
+      if (/^[◉◎※]/.test(block.text) || (textBuf && /^[-–•※]/.test(block.text))) {
         if (!textBuf) {
           textBuf = makeItem("TEXT", "안내", false);
           textBuf.description = block.text;
@@ -429,7 +457,7 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
         continue;
       }
 
-      if (!itemCount() && !pending && /안녕하|설문|조사|의견/.test(block.text) && block.text.length > 20) {
+      if (!itemCount() && !pending && !isOptionLine(block.text) && !/^\d{1,2}\s*[.]/.test(block.text)) {
         desc.push(block.text);
         continue;
       }
@@ -442,7 +470,12 @@ function blocksToSurveys(blocks: Block[]): Survey[] {
     }
 
     if (block.kind === "table") {
-      const out = readTable(block.rows);
+      let out: TableRead;
+      try {
+        out = readTable(block.rows);
+      } catch {
+        out = { kind: "text", text: "" };
+      }
       if (out.kind === "options" && pending) {
         pending.options = [...(pending.options || []), ...out.options];
         if (out.follow) pendingFollow = out.follow;
@@ -499,7 +532,7 @@ function sanitizeSurvey(survey: Survey): Survey {
     if (section.description) section.description = text(section.description);
     for (const item of section.items) {
       item.title = text(item.title);
-      if (item.description) item.description = text(item.description);
+      if (item.description) item.description = text(item.description).replace(/\s*\(\s*\)\s*$/g, "").trim();
       if (item.options) item.options = item.options.map(text);
       if (item.rows) item.rows = item.rows.map(text);
       if (item.columns) item.columns = item.columns.map(text);
@@ -510,6 +543,7 @@ function sanitizeSurvey(survey: Survey): Survey {
 }
 
 function looksLikeTitle(block: Block & { kind: "p" }): boolean {
+  if (isOptionLine(block.text)) return false;
   if (isSurveyTitle(block.text)) return true;
   if (block.level && block.level <= 2 && block.text.length < 60 && !/^\d+\./.test(block.text)) return true;
   if (block.text.length < 46 && /(설문|조사)/.test(block.text) && !/안녕|바랍니다|습니다|합니다|※/.test(block.text)) return true;
@@ -518,6 +552,7 @@ function looksLikeTitle(block: Block & { kind: "p" }): boolean {
 
 function isSurveyTitle(text: string): boolean {
   const t = text.replace(/^[<＜\[]+|[>＞\]]+$/g, "").trim();
+  if (isOptionLine(t)) return false;
   if (t.length < 4 || t.length > 70) return false;
   if (/^【서식/.test(t)) return false;
   if (/통계표|바랍니다|안녕하|입니다|감사|협조|주셔서/.test(t)) return false;
@@ -565,7 +600,7 @@ function applyFieldLine(text: string, section: Section, flush: () => void): bool
   }
   if (/^◈/.test(text) && /학년/.test(text)) {
     flush();
-    const item = makeItem("CHECKBOX", fieldTitle(text, "자녀의 학년"), false);
+    const item = makeItem("CHECKBOX", fieldTitle(text, "자녀의 학년"), true);
     item.options = ["1학년", "2학년", "3학년", "4학년", "5학년", "6학년"];
     if (/중복/.test(text)) item.description = "자녀가 두 명 이상이면 중복으로 표시할 수 있어요.";
     section.items.push(item);
@@ -574,7 +609,7 @@ function applyFieldLine(text: string, section: Section, flush: () => void): bool
   }
   if (/^◈/.test(text) && /성별/.test(text)) {
     flush();
-    const item = makeItem("CHECKBOX", fieldTitle(text, "자녀의 성별"), false);
+    const item = makeItem("CHECKBOX", fieldTitle(text, "자녀의 성별"), true);
     const genders = [...text.matchAll(/남|여/g)].map((m) => m[0]);
     item.options = genders.length >= 2 ? [...new Set(genders)] : ["남", "여"];
     section.items.push(item);
@@ -594,6 +629,12 @@ function questionFromLine(text: string): Item | null {
   if (!m) return null;
   const num = m[2] ? `${m[1]}-${m[2]}` : m[1];
   let rest = m[3].trim();
+  let aside = "";
+  const note = rest.match(/\s*(참고로[\s\S]*)$/);
+  if (note && note.index !== undefined && note.index > 12) {
+    aside = note[1].trim();
+    rest = rest.slice(0, note.index).trim();
+  }
   const opts = markerCount(rest) >= 2 ? splitOptions(rest) : [];
   if (opts.length) {
     const cut = rest.search(CIRCLED_RE) >= 0 ? rest.search(CIRCLED_RE) : rest.search(/(?:\(\s*\d{1,2}\s*\)|\d{1,2}\))/);
@@ -609,6 +650,7 @@ function questionFromLine(text: string): Item | null {
     item.required = true;
     finalizeChoice(item);
   }
+  if (aside) item.description = aside;
   applyShowIf(item);
   if (/차례대로|순위/.test(title)) {
     item.type = item.options?.length ? "CHECKBOX" : "PARAGRAPH_TEXT";
@@ -714,7 +756,7 @@ function finalizeChoice(item: Item) {
   if (item.type !== "CHECKBOX" && (item.options?.length || 0) >= 12) item.type = "DROP_DOWN";
   if (!item.type || item.type === "PARAGRAPH_TEXT" || item.type === "SHORT_TEXT") item.type = "RADIO";
   item.confidence = "high";
-  if (item.options?.length && !item.showIf) item.required = item.type === "CHECKBOX" ? item.required : true;
+  if ((item.options?.length || item.hasOther) && !item.showIf && numberOf(item.title)) item.required = true;
   if (item.maxChoices) {
     item.description = [item.description, `최대 ${item.maxChoices}개까지 고를 수 있어요.`].filter(Boolean).join(" ");
   }
@@ -730,7 +772,6 @@ function applyPlural(item: Item) {
   if (max || /중복|모두\s*(고르|표시|선택)|복수|여러\s*개|동그라미/.test(src)) {
     if (item.options?.length || item.type === "CHECKBOX") item.type = "CHECKBOX";
     if (max) item.maxChoices = max;
-    item.required = item.type === "CHECKBOX" ? false : item.required;
   }
 }
 
@@ -751,9 +792,18 @@ function applyShowIf(item: Item) {
 }
 
 function refineShowIf(item: Item, section: Section) {
-  const host = section.items.find((it) => it.type === "RADIO" && numberOf(it.title) === item.showIf!.q);
+  const host = section.items.find((it) => (it.type === "RADIO" || it.type === "CHECKBOX") && numberOf(it.title) === item.showIf!.q);
   if (!host?.options?.length || !item.showIf) return;
   const hint = item.showIf.option;
+  if (host.options.includes(hint)) return;
+  const marker = hint.match(new RegExp(`([${CIRCLED}])`));
+  if (marker) {
+    const picked = host.options[markerIndex(marker[1]) - 1];
+    if (picked) {
+      item.showIf.option = picked;
+      return;
+    }
+  }
   const found = host.options.find((op) => op.includes(hint.slice(0, 4)) || hint.includes(op.slice(0, 4)));
   if (found) item.showIf.option = found;
 }
@@ -779,7 +829,7 @@ function linkReason(item: Item, section: Section) {
 }
 
 function markerIndex(ch: string): number {
-  const sets = ["①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳", "❶❷❸❹❺❻❼❽❾❿", "➀➁➂➃➄➅➆➇➈➉", "⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽⑾⑿⒀⒁⒂⒃⒄⒅⒆⒇"];
+  const sets = ["①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳", "❶❷❸❹❺❻❼❽❾❿", "➀➁➂➃➄➅➆➇➈➉", "➊➋➌➍➎➏➐➑➒➓", "⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽⑾⑿⒀⒁⒂⒃⒄⒅⒆⒇"];
   for (const set of sets) {
     const i = set.indexOf(ch);
     if (i >= 0) return i + 1;
@@ -787,25 +837,20 @@ function markerIndex(ch: string): number {
   return ch === "⓪" ? 0 : 0;
 }
 
-function attachFollowup(text: string, host: Item, section: Section) {
+function followupItem(text: string, host: Item): Item | null {
   const marker = text.match(new RegExp(`([${CIRCLED}])`));
   const idx = marker ? markerIndex(marker[1]) : 0;
   const option = host.options?.[idx - 1] || "";
   const reason = tidy(text.replace(/^♣\s*/, "").replace(/\(\s*\)/g, "").trim());
-  if (option && isOtherOption(option)) {
+  if ((option && isOtherOption(option)) || (/기타/.test(text) && idx && option && /기타/.test(option))) {
     host.hasOther = true;
-    host.options = (host.options || []).filter((op) => !isOtherOption(op));
-    return;
-  }
-  if (/기타/.test(text) && idx && option && /기타/.test(option)) {
-    host.hasOther = true;
-    return;
+    return null;
   }
   const item = makeItem("PARAGRAPH_TEXT", reason || "이어서 적어 주세요", false);
   if (idx && option) item.showIf = { q: numberOf(host.title), option };
   else if (numberOf(host.title)) item.showIf = { q: numberOf(host.title), option: option || "" };
   item.confidence = "med";
-  section.items.push(item);
+  return item;
 }
 
 function numberOf(title: string): number {

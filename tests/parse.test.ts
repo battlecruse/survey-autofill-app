@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { withSectionHeadings } from "../src/lib/hwp.ts";
 import { decodeTextEntities, parseHwpxXml, parseSurveyText, questionCount } from "../src/lib/parse.ts";
 import type { Item, Survey } from "../src/lib/types.ts";
 
@@ -181,4 +182,121 @@ test("hwpx xml becomes questions", () => {
   assert.match(result.surveys[0].title, /학생용/);
   assert.equal(items[0].type, "RADIO");
   assert.equal(items[0].options?.length, 3);
+});
+
+test("source question numbers are not dropped after tables", () => {
+  const files = readdirSync(extracted).filter((file) => file.endsWith(".txt") || file.endsWith(".md"));
+  assert.equal(files.length, 16);
+  for (const file of files) {
+    const raw = readFileSync(path.join(extracted, file), "utf8");
+    const result = parseSurveyText(raw, { name: file });
+    if (result.imageOnly || file.includes("설문은이미지")) continue;
+    const sourceNums = [...raw.matchAll(/(?:^|\n)\s*(?:#{1,6}\s*|\*\*)?\s*(\d{1,2})(?:\s*[-–]\s*\d{1,2})?\s*(?:\\)?[.．]\s*\S/g)]
+      .map((match) => Number(match[1]))
+      .filter((n) => n >= 1 && n <= 40);
+    const sourceMax = sourceNums.length ? Math.max(...sourceNums) : 0;
+    const parsedNums = result.surveys.flatMap((survey) =>
+      itemsOf(survey)
+        .map((item) => item.title.match(/^(\d{1,2})\s*[.]/))
+        .filter((match): match is RegExpMatchArray => !!match)
+        .map((match) => Number(match[1])),
+    );
+    const total = result.surveys.reduce((sum, survey) => sum + questionCount(survey), 0);
+    assert.ok(total >= sourceMax, `${file} parsed ${total} questions, source goes to ${sourceMax}`);
+    if (parsedNums.length && sourceMax) {
+      assert.ok(Math.max(...parsedNums) >= sourceMax, `${file} parsed max ${Math.max(...parsedNums)} < source ${sourceMax}`);
+    }
+  }
+});
+
+test("a number-and-title shape becomes a section heading", () => {
+  const body = "1. 학교 교육의 중점을 어느 부분(영역)에 두었으면 좋겠습니까?";
+  const paras = [
+    { body: "", cells: ["1", "학교교육활동"] },
+    { body, cells: [] as string[] },
+  ];
+  const doc = {
+    getParagraphCount: () => paras.length,
+    getParagraphLength: (_section: number, para: number) => paras[para].body.length,
+    getTextRange: (_section: number, para: number, _offset: number, count: number) => paras[para].body.slice(0, count),
+    getCellParagraphCount: (_section: number, para: number, _control: number, cell: number) => (paras[para].cells[cell] ? 1 : 0),
+    getCellParagraphLength: (_section: number, para: number, _control: number, cell: number) => (paras[para].cells[cell] || "").length,
+    getTextInCell: (_section: number, para: number, _control: number, cell: number) => paras[para].cells[cell] || "",
+  };
+  const out = withSectionHeadings(doc, body);
+  assert.match(out, /^1\n학교교육활동\n1\. 학교 교육의 중점/);
+});
+
+test("2024 parent HWP text matches the 24-item answer", () => {
+  const raw = readFileSync(path.join(root, "fixtures/hwp/2024-parent.txt"), "utf8");
+  const gold = JSON.parse(readFileSync(path.join(expectedDir, "2024-parent-hwp.json"), "utf8")) as {
+    title: string;
+    sections: { title: string; items: Item[] }[];
+  };
+  const result = parseSurveyText(raw, { name: "2024학교교육과정설문_학부모용.hwp" });
+  assert.equal(result.surveys.length, 1);
+  const survey = result.surveys[0];
+  assert.equal(survey.title, gold.title);
+  assert.equal(survey.title.includes("설문지를 통하여"), false);
+  assert.match(survey.description, /의견을 조사· 분석하여/);
+  assert.match(survey.description, /운 주 초 등 학 교 장/);
+  assert.equal(survey.description.includes("&#"), false);
+  assert.equal(survey.description.includes("\u2024"), false);
+  assert.deepEqual(
+    survey.sections.map((section) => section.title),
+    gold.sections.map((section) => section.title),
+  );
+  const actual = itemsOf(survey);
+  const expected = gold.sections.flatMap((section) => section.items);
+  assert.equal(actual.length, 24);
+  assert.equal(actual.length, expected.length);
+  expected.forEach((exp, index) => {
+    const item = actual[index];
+    assert.equal(item.type, exp.type, `${index} ${item.title}`);
+    assert.equal(item.title.replace(/\s+/g, " ").trim(), exp.title.replace(/\s+/g, " ").trim());
+    assert.equal(item.required, exp.required ?? false);
+    assert.equal(!!item.hasOther, !!exp.hasOther);
+    assert.equal(item.maxChoices, exp.maxChoices);
+    if (exp.options) assert.deepEqual(item.options, exp.options);
+    if (exp.showIf) {
+      assert.equal(item.showIf?.q, Number(String(exp.showIf.q).replace(/\D/g, "")));
+      assert.equal(item.showIf?.option, exp.showIf.option);
+    } else {
+      assert.equal(item.showIf, undefined);
+    }
+    if (exp.type === "TEXT" && exp.description) {
+      for (const line of exp.description.split("\n").map((row) => row.trim()).filter(Boolean)) {
+        assert.ok((item.description || "").includes(line), `missing ${line}`);
+      }
+    }
+    if (exp.description && exp.type !== "TEXT") assert.match(item.description || "", new RegExp(exp.description.slice(0, 12).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  });
+  const titles = actual.map((item) => item.title);
+  for (const follow of ["③번을 선택하신 이유는 무엇인가요?", "④번을 선택한 이유는 무엇인가요?"]) {
+    const at = titles.indexOf(follow);
+    assert.ok(at > 0, follow);
+    assert.match(actual[at - 1].title, /^\d+\./);
+  }
+});
+
+test("the original 2024 parent HWP parses to the same 24 items", { skip: existsSync("/tmp/hwp-cause/parent.hwp") ? false : "local HWP is not on this machine" }, async () => {
+  const { default: init, HwpDocument } = await import("@rhwp/core");
+  const wasm = readFileSync(path.join(root, "node_modules/@rhwp/core/rhwp_bg.wasm"));
+  await init(wasm);
+  const doc = new HwpDocument(new Uint8Array(readFileSync("/tmp/hwp-cause/parent.hwp")));
+  let raw = doc.getTextFileUnicode();
+  raw = raw.trim().startsWith('"') ? (JSON.parse(raw) as string) : raw;
+  const text = withSectionHeadings(doc, raw);
+  doc.free();
+  const fromFile = parseSurveyText(text, { name: "2024학교교육과정설문_학부모용.hwp" }).surveys[0];
+  const fromFixture = parseSurveyText(readFileSync(path.join(root, "fixtures/hwp/2024-parent.txt"), "utf8"), {
+    name: "2024학교교육과정설문_학부모용.hwp",
+  }).surveys[0];
+  const brief = (survey: Survey) =>
+    itemsOf(survey).map((item) => [item.type, item.title, item.required, !!item.hasOther, item.maxChoices || 0, item.showIf?.q || 0, item.showIf?.option || "", ...(item.options || [])].join("|"));
+  assert.deepEqual(brief(fromFile), brief(fromFixture));
+  assert.deepEqual(
+    fromFile.sections.map((section) => section.title),
+    fromFixture.sections.map((section) => section.title),
+  );
 });
